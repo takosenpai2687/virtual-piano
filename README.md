@@ -1,306 +1,77 @@
-# 🎹 Virtual Piano (Updated in 2026)
+# Virtual Piano
 
-> **🎮 [▶️ Play Now at tako-piano.netlify.app](https://tako-piano.netlify.app/)**
+Play a 61-key piano in your browser or open a MIDI file and watch two animated hands perform it. Slow down a run, pause on a chord, or click an earlier point on the timeline to see how the fingers prepare for the next notes.
 
-![Virtual Piano Screenshot](screenshots/1.png)
+[Play in the browser](https://tako-piano.netlify.app/) · [Watch the hands in motion](screenshots/unravel-hands.mp4) · [Run locally](#run-locally)
 
-<!-- Add screenshot here: ![Virtual Piano Screenshot](screenshots/demo.png) -->
-<!-- To add a screenshot: Create a 'screenshots' folder in the root and add your screenshot as 'demo.png' -->
+![Eight notes sounding together in Unravel. Three left-hand fingers play a G minor chord while all five right-hand fingers span an octave on the 3D keyboard.](screenshots/unravel-eight-note-chord.png)
 
-An interactive web-based piano application with MIDI playback, real-time visual effects, and Salamander Grand Piano samples. Play songs automatically, control playback speed, or play manually with your keyboard.
+**Unravel · Animenz arrangement · 1:57.500**
 
-![Virtual Piano Demo](https://img.shields.io/badge/Status-Live-brightgreen) ![Vue 3](https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vue.js) ![TypeScript](https://img.shields.io/badge/TypeScript-5.6-3178C6?logo=typescript) ![Tone.js](https://img.shields.io/badge/Tone.js-15.1-black?logo=javascript)
+Follow the three falling notes on the left down to G3, B♭3 and D4. On the right, the thumb and little finger stretch from G5 to G6. Inside that octave, the index finger plays A5 near the front of the keyboard while the middle finger reaches farther in for B♭5. The ring finger takes D6.
 
-## ✨ Features
+## Watch the fingering change
 
-### 🎵 Audio & Playback
+Choose **Unravel - Animenz**, turn on **3D · Hands** in the upper left, and cycle the speed to **0.5×**. Click the progress bar just before one of these passages and press **Space** to pause.
 
-- **Professional Piano Samples**: Salamander Grand Piano with 15 strategically sampled notes
-- **Tone.js Audio Engine**: Web Audio API-based synthesis with natural pitch-shifting
-- **Variable Speed Control**: 0.5x to 2x playback speed (0.5x, 0.75x, 1x, 1.25x, 1.5x, 2x)
-- **Volume Control**: Animated vertical slider with logarithmic volume curve (0-100%)
-- **Interactive Progress Bar**: Click anywhere to jump to that position in the song
-- **Precise Time Control**: Forward/rewind 10 seconds with instant response
-- **Background Playback**: Audio continues playing even when tab is inactive
+| Time                                                 | What to watch                                                                                                                                  |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| [0:31.136](screenshots/unravel-bass.png)             | The left hand repeats G2–D3–G3 while the right holds four notes. The right thumb takes A3, below middle C.                                     |
+| [1:49.091](screenshots/unravel-black-octave.png)     | The right wrist moves forward for a B♭ octave. The thumb lands just past the front edge of the black key and the little finger reaches deeper. |
+| [1:57.500](screenshots/unravel-eight-note-chord.png) | All five right-hand fingers play at once. Watch the hand keep its octave span as the eight-note chord repeats.                                 |
 
-### 🎨 Visual Effects
+### How the hands work
 
-- **Gradient Falling Notes**: Color-wheel gradient bubbles with lighten/darken effects
-- **Smoke Particles**: Subtle particle trails when notes hit keys
-- **Electric Sparks**: 8-12 spark particles with upward hemisphere trajectories
-- **Key Glow Effects**: 300ms fade with colored shadow effects on key press
-- **Real-time Rendering**: Canvas-based 60 FPS rendering
+- **Fingering from MIDI.** The [planner](src/performance/plan.ts) tries several ways to divide each chord between the hands. It weighs finger reach, recent hand positions and upcoming attacks. The split can move across middle C in either direction.
+- **One finger per key.** Up to ten distinct keys starting at the same millisecond receive separate fingers. Duplicate strikes on the same key count once. For larger chords, the animation keeps the lowest and highest notes and the eight strongest inner notes. Audio follows the full MIDI performance.
+- **Moving keys and wrists.** [Three.js renders the keyboard](src/performance/keyboard.ts) with raised black keys and separate key travel. The [hand rig](src/performance/rig.ts) bends the finger joints, lifts the wrist between gestures and adjusts the reach for black keys. [Contact checks](src/performance/contact.ts) use the deformed hand mesh to catch fingers brushing a neighboring key.
+- **Replay any passage.** The hands, falling notes and keys share the playback timeline. Seeking directly to a chord reconstructs the pose without replaying the song from the beginning.
 
-### 🎮 Controls & Interaction
+## Play your own music
 
-- **Dynamic Island Control Panel**: Apple-inspired floating control center
-- **Sheet Music Selection**: Pre-loaded songs with dropdown selector
-- **Custom MIDI Upload**: Upload your own MIDI files for playback
-- **Auto-Save Library**: Uploaded MIDI files are automatically saved to browser storage and persist across sessions
-- **Delete Custom Songs**: Remove uploaded songs with a single click (auto-switches to next available song)
-- **Remember Selection**: Your last selected song is remembered and restored on page reload
-- **Keyboard Support**: Play piano with computer keyboard (mapped to keys)
-- **Mouse/Touch Support**: Click or tap piano keys directly
+Choose one of **17 built-in arrangements** or use **Upload** to add a MIDI file. Uploaded songs are saved in this browser. For manual playing, use the computer keyboard, click the keys or tap the screen. Switch to **2D · Keys** for a simpler view.
 
-### 📊 Built-in Songs
+| Control       | Action                                    |
+| ------------- | ----------------------------------------- |
+| Space         | Play or pause                             |
+| ← / →         | Jump back or forward 10 seconds           |
+| Progress bar  | Seek to a passage                         |
+| Speed         | Cycle between 0.5× and 2×                 |
+| Playback mode | Repeat one song, play the list or shuffle |
 
-Default songs are loaded dynamically from MIDI files in the `public/` folder:
+Tone.js plays Salamander Grand Piano samples. The browser downloads them from OnlinePianist, so the first playback needs a network connection. If the 3D view cannot load, the 2D keyboard remains available.
 
-- Attack on Titan (Animenz arrangement)
-- Gurenge (Animenz arrangement)
-- Unravel (Animenz arrangement)
+## Run locally
 
-To add more songs, simply place `.mid` or `.midi` files in the `public/` folder and they will be automatically loaded on startup.
+Use Node.js 24 or newer and npm. The hand model is included, so Blender is optional.
 
-## 🏗️ Technical Architecture
-
-### Frontend Stack
-
-- **Vue 3**: Composition API with `<script setup>` syntax
-- **TypeScript**: Fully typed codebase with strict mode
-- **Vite**: Lightning-fast build tool with HMR
-- **TailwindCSS**: Utility-first styling with custom animations
-- **Canvas API**: High-performance 2D rendering
-
-### Audio System
-
-```
-Tone.js Sampler Configuration:
-├── 15 Sample Points (C1, F1, C2, F2, C3, F3, C4, E4, F4, A4, C5, F5, G5, C6, C7)
-├── Attack: 0.16s (natural piano attack)
-├── Release: 1s (sustain and decay)
-├── Volume: -8 dB (optimal mixing level)
-└── Source: OnlinePianist CDN (Salamander Grand Piano samples)
-```
-
-**Why only 15 samples?** Tone.js automatically pitch-shifts between sample points, providing natural sound across all 88 keys while keeping bundle size minimal.
-
-### Timing System
-
-**Single Source of Truth Design:**
-
-```typescript
-playbackTime (ref<number>)  // Current position in milliseconds
-    ↓
-calculateBubbles()          // Pure function: recalculates positions each frame
-    ↓
-playNotesInTimeRange()      // Triggers notes within time window
-```
-
-This architecture enables:
-
-- ✅ Instant seeking without note stomping
-- ✅ Perfect sync between audio and visuals
-- ✅ Clean pause/resume/rewind functionality
-- ✅ No cumulative timing drift
-
-### Project Structure
-
-```
-src/
-├── components/
-│   ├── PianoCanvas.vue       # Main application component
-│   └── MidiUploader.vue      # MIDI file upload component
-├── services/
-│   ├── toneAudio.ts          # Tone.js Sampler service
-│   ├── pianoEngine.ts        # Piano logic & audio interface
-│   └── midiConverter.ts      # MIDI file parsing & conversion
-├── types/
-│   └── piano.ts              # TypeScript interfaces
-├── data/
-│   └── sheets.ts             # Dynamic MIDI loading from public folder
-├── assets/                   # Static assets
-├── main.ts                   # App entry point
-├── App.vue                   # Root component
-└── style.css                 # Global styles
-
-public/
-├── *.mid                     # Default MIDI files (dynamically loaded)
-└── _redirects                # Netlify redirects
-```
-
-## 🚀 Getting Started
-
-### Prerequisites
-
-- Node.js 18+
-- npm or yarn
-
-### Installation
-
-```bash
-# Clone the repository
+```sh
 git clone https://github.com/takosenpai2687/virtual-piano.git
 cd virtual-piano
-
-# Install dependencies
-npm install
-
-# Start development server
+npm ci
 npm run dev
-
-# Build for production
-npm run build
-
-# Preview production build
-npm run preview
 ```
 
-### Development Server
+Open the address printed by Vite, usually `http://localhost:5173`. To add a built-in song, put a `.mid` file directly in [public](public/) and restart Vite. Run `npm run build` to type-check and build into `dist/`, then `npm run preview` to test that build.
 
-Opens at `http://localhost:5173` (or next available port)
+## Check a performance
 
-## 🎹 How to Use
+The animation proposes a fingering. MIDI alone cannot identify the exact fingers the original pianist used. The visible keyboard covers **C2–C7**. Notes outside that range can still sound, and fast jumps or unusually wide chords can leave a fingertip short of its key.
 
-### Playing Songs
-
-1. Click the **sheet music dropdown** in the Dynamic Island
-2. Select a pre-loaded song or upload your own MIDI file
-3. Press the **Play button** ▶️
-4. Use **speed control** to adjust playback tempo
-5. Click the **progress bar** to seek to any position
-
-### Manual Playing
-
-- **Computer Keyboard**: Keys are mapped to piano notes
-- **Mouse**: Click piano keys directly
-- **Touch**: Tap keys on mobile devices
-
-### Playback Controls
-
-| Button    | Function                                     |
-| --------- | -------------------------------------------- |
-| ▶️        | Play/Pause toggle                            |
-| ⏹️        | Stop (reset to beginning)                    |
-| ⏪        | Rewind 10 seconds                            |
-| ⏩        | Forward 10 seconds                           |
-| 🎵        | Select sheet music / Upload MIDI             |
-| 🔊        | Volume control (0-100%) with animated slider |
-| 0.5x - 2x | Playback speed selector                      |
-
-## 🌐 Deployment
-
-### Netlify (Recommended)
-
-The project includes Netlify configuration:
-
-```bash
-# Automatic deployment (connect to GitHub)
-1. Push to GitHub
-2. Connect repository to Netlify
-3. Build settings are pre-configured in netlify.toml
-
-# Manual deployment
-npm run build
-netlify deploy --prod --dir=dist
+```sh
+node scripts/check-hands.mjs --report-misses
 ```
 
-### Other Platforms
+The [regression suite](scripts/check-hands.mjs) checks every planned attack and samples the animated mesh. The distinction matters because a finger can line up with a black key but land in front of it.
 
-Build output is in `dist/` - deploy as static site on:
+| Check across the 17 bundled pieces                                   | Result             |
+| -------------------------------------------------------------------- | ------------------ |
+| Distinct key attacks assigned to fingers                             | 52,572 of 52,572   |
+| Sampled poses passing hand separation and keyboard clearance checks  | 1,367 of 1,367     |
+| Sampled black-key contacts within width, depth and height tolerances | 900 of 930 (96.8%) |
 
-- Vercel
-- GitHub Pages
-- AWS S3
-- Cloudflare Pages
+The [30 recorded misses](https://github.com/takosenpai2687/virtual-piano/commit/9b1f38d193a542359a1a476205d5def341eed6b0) include the song, timestamp, finger, MIDI key and measured offsets. For the original experiments and design trade-offs, see the [design notes in Chinese](docs/piano-performance-design.md).
 
-## 🎨 Customization
+## License and credits
 
-### Adding New Songs
-
-1. Export MIDI file as JSON using `midiUploader.ts`
-2. Place JSON in `src/data/sheets/`
-3. Add to `sheets` array in `PianoCanvas.vue`
-
-### Changing Colors
-
-Modify `COLOR_WHEEL` in `src/types/piano.ts`:
-
-```typescript
-export const COLOR_WHEEL = [
-  '#ffadad',
-  '#ffd6a5',
-  '#fdffb6',
-  '#caffbf',
-  '#9bf6ff',
-  '#a0c4ff',
-  '#bdb2ff',
-  '#ffc6ff',
-  '#fffffc'
-];
-```
-
-### Audio Settings
-
-Edit `src/services/toneAudio.ts`:
-
-```typescript
-this.sampler = new Tone.Sampler({
-  attack: 0.16, // Note attack time
-  release: 1, // Note decay time
-  volume: -8 // Master volume (dB)
-  // ... sample URLs
-});
-```
-
-**Volume Control**: Uses logarithmic scale for natural volume perception:
-
-- Linear input (0-1) → Logarithmic output (-60dB to 0dB)
-- Default: 0.7 (70%) = -18dB
-- Muted: 0 = -∞dB
-
-## 🔧 Performance Optimizations
-
-- **Canvas Rendering**: 60 FPS with requestAnimationFrame
-- **Particle Limits**: Maximum 100 smoke + 200 spark particles
-- **Pure Functions**: `calculateBubbles()` has no side effects
-- **Lazy Loading**: MIDI files loaded on demand
-- **CDN Assets**: Audio samples served from OnlinePianist CDN
-- **Code Splitting**: Automatic chunking via Vite
-
-## 📝 Browser Support
-
-- Chrome/Edge 90+
-- Firefox 88+
-- Safari 14+
-- Mobile browsers with Web Audio API support
-
-**Note**: Web Audio API requires user interaction before playing sound (browser security policy).
-
-## 🐛 Known Issues
-
-- [ ] Mobile keyboard input not supported (virtual keyboard interferes)
-- [ ] Very large MIDI files (>10MB) may cause performance issues
-- [ ] Safari on iOS requires tap to start audio context
-
-## 🤝 Contributing
-
-Contributions welcome! Please:
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit changes (`git commit -m 'Add amazing feature'`)
-4. Push to branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
-
-## 📄 License
-
-This project is licensed under the MIT License - see [LICENSE](LICENSE) file for details.
-
-## 🙏 Acknowledgments
-
-- **Salamander Grand Piano**: High-quality piano samples by Alexander Holm
-- **Tone.js**: Web Audio framework by Yotam Mann
-- **OnlinePianist**: Hosting of Salamander samples
-- **Font Awesome**: Icon library for UI controls
-
-## 📞 Contact
-
-- GitHub: [@takosenpai2687](https://github.com/takosenpai2687)
-- Project: [github.com/takosenpai2687/virtual-piano](https://github.com/takosenpai2687/virtual-piano)
-
----
-
-**Made with ❤️ and Vue 3**
-
-_Experience professional piano sound quality with cutting-edge web audio technology._
+The code is licensed under [Apache 2.0](LICENSE). The [hand asset notes](docs/hand-asset.md) credit Pablo Mesquida and Blender Studio and describe the unresolved redistribution rights for the modified rig. Check the terms for the hand model, MIDI arrangements and piano samples separately before redistributing them.
