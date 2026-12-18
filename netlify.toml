@@ -2,6 +2,23 @@
   publish = "dist"
   command = "npm run build"
 
+# Route heavy static assets to Aliyun OSS (Shanghai) for visitors in Mainland China.
+# Non-CN visitors fall through and receive files directly from Netlify's global CDN.
+[[redirects]]
+  from = "/pianist.glb"
+  to = "https://tako-threejs.oss-cn-shanghai.aliyuncs.com/tako-piano/pianist.glb"
+  status = 302
+  force = true
+  conditions = { Country = ["cn"] }
+
+[[redirects]]
+  from = "/assets/*"
+  to = "https://tako-threejs.oss-cn-shanghai.aliyuncs.com/tako-piano/assets/:splat"
+  status = 302
+  force = true
+  conditions = { Country = ["cn"] }
+
+# SPA fallback (must stay last)
 [[redirects]]
   from = "/*"
   to = "/index.html"

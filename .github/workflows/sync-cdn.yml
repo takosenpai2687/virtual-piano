@@ -1,0 +1,48 @@
+name: Sync Static Assets to Aliyun OSS
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'public/**'
+      - 'index.html'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'vite.config.ts'
+      - 'scripts/sync-oss.mjs'
+      - '.github/workflows/sync-cdn.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: oss-cdn-sync-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sync-oss:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Incremental sync to Aliyun OSS
+        env:
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+          OSS_BUCKET: ${{ vars.OSS_BUCKET || 'tako-threejs' }}
+          OSS_ENDPOINT: ${{ vars.OSS_ENDPOINT || 'oss-cn-shanghai.aliyuncs.com' }}
+          OSS_PREFIX: ${{ vars.OSS_PREFIX || 'tako-piano' }}
+        run: node scripts/sync-oss.mjs
