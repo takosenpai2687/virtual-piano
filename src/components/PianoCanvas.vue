@@ -3,8 +3,15 @@
     <!-- Star Background Component -->
     <StarBackground />
 
-    <!-- Animated Electric Wave Border -->
-    <canvas v-if="!isLandscapeMobile" ref="waveCanvasRef" class="wave-border-canvas"></canvas>
+    <!-- GPU Navier-Stokes Fluid, Swirling Particles & HDR Bloom Layer -->
+    <canvas ref="fluidCanvasRef" class="fluid-fx-canvas"></canvas>
+
+    <!-- Animated Electric Wave Border (fallback if WebGL fluid is unavailable) -->
+    <canvas
+      v-if="!isLandscapeMobile && !fluidReady"
+      ref="waveCanvasRef"
+      class="wave-border-canvas"
+    ></canvas>
 
     <!-- Canvas for Piano -->
     <canvas
@@ -187,6 +194,10 @@ const NOTE_DURATION_MULTIPLIER = 1.67; // Multiplier for note sustain duration (
 
 const hands = ref<InstanceType<typeof PianistHands>>();
 const canvasRef = ref<HTMLCanvasElement | null>(null);
+const fluidCanvasRef = ref<HTMLCanvasElement | null>(null);
+const fluidReady = ref(false);
+let fluidFx: ReturnType<typeof import('@/performance/fluidFx').createFluidFx> | null = null;
+let lastFluidTime = 0;
 const selectedSheetKey = ref<string>('unravel___animenz');
 const songHistory = ref<string[]>([]); // Stack to track previously played songs
 const debugText = ref('PRESS PLAY BUTTON OR SPACE');
@@ -612,14 +623,23 @@ const triggerManualPlayEffects = (midiKey: number) => {
   const x = keyRect.x + keyRect.width / 2;
   const y = pianoY.value;
 
-  // Create smoke particles
-  if (Math.random() > 0.5) {
-    particleEffects.createSmokeParticles(x, y, color);
-  }
+  if (fluidFx && canvasWidth.value > 0) {
+    fluidFx.triggerKey(x / canvasWidth.value, '#ff3ca8', 1.15);
+  } else {
+    // Create smoke particles
+    if (Math.random() > 0.5) {
+      particleEffects.createSmokeParticles(x, y, color);
+    }
 
-  // Create electric sparks
-  if (Math.random() > 0.4) {
-    particleEffects.createElectricSparks(x, y, color, bubbleWidth);
+    // Create electric sparks
+    if (Math.random() > 0.4) {
+      particleEffects.createElectricSparks(x, y, color, bubbleWidth);
+    }
+
+    // Create background wave occasionally
+    if (Math.random() > 0.7) {
+      backgroundEffects.createBackgroundWave(x, y - 50, color);
+    }
   }
 
   // Add key glow effect
@@ -627,11 +647,6 @@ const triggerManualPlayEffects = (midiKey: number) => {
 
   // Trigger music reactive effects
   backgroundEffects.triggerMusicReaction(color);
-
-  // Create background wave occasionally
-  if (Math.random() > 0.7) {
-    backgroundEffects.createBackgroundWave(x, y - 50, color);
-  }
 };
 
 const drawKey = (r: KeyboardRect, currentKeysSet: Set<number>) => {
@@ -950,33 +965,49 @@ const update = () => {
 
   // Check for bubble collisions and trigger effects
   const pianoYVal = canvasHeight.value * PIANO_TOP_RATIO;
+  const wVal = Math.max(1, canvasWidth.value);
   bubbles.forEach((bubble) => {
-    if (isPlaying.value && noteVisualization.checkBubbleCollision(bubble, pianoYVal)) {
-      const color = bubble.color;
-      const x = bubble.x + bubble.width / 2;
+    const x = bubble.x + bubble.width / 2;
+    const bottomY = bubble.y + bubble.height;
+    const isHitting = noteVisualization.checkBubbleCollision(bubble, pianoYVal);
+    const isHeldAcrossLine = bubble.y < pianoYVal && bottomY > pianoYVal + 5;
 
-      // Create smoke particles occasionally
+    if (fluidFx) {
+      if (isPlaying.value && isHitting) {
+        fluidFx.triggerKey(x / wVal, bubble.color, 1.05);
+      } else if (isHeldAcrossLine || (!isPlaying.value && isHitting)) {
+        fluidFx.sustainKey(x / wVal, bubble.color);
+      }
+    } else if (isPlaying.value && isHitting) {
+      const color = bubble.color;
       if (Math.random() > 0.7) {
         particleEffects.createSmokeParticles(x, pianoYVal, color);
       }
-
-      // Create electric sparks when hitting
       if (Math.random() > 0.6) {
         particleEffects.createElectricSparks(x, pianoYVal, color, bubble.width);
         backgroundEffects.triggerMusicReaction(color);
       }
-
-      // Add key glow effect
-      particleEffects.addKeyGlowEffect(bubble.keyboardRectIndex, color);
-
-      // Create background wave occasionally
       if (Math.random() > 0.7) {
         backgroundEffects.createBackgroundWave(x, pianoYVal - 50, color);
       }
     }
+
+    if (isPlaying.value && isHitting) {
+      particleEffects.addKeyGlowEffect(bubble.keyboardRectIndex, bubble.color);
+    }
   });
 
-  noteVisualization.drawBubbles(bubbles);
+  // Render falling note bars in Three.js GPU shader (subtle emission + ice-crystal glitter)
+  // and step the Navier-Stokes fluid + swirling particle simulation.
+  if (fluidFx) {
+    fluidFx.setNotes(bubbles, canvasWidth.value, pianoYVal);
+    const now = performance.now();
+    const dtSec = lastFluidTime ? (now - lastFluidTime) / 1000 : 1 / 60;
+    lastFluidTime = now;
+    fluidFx.render(dtSec);
+  } else {
+    noteVisualization.drawBubbles(bubbles);
+  }
 
   // Update and draw particles
   if (isPlaying.value) {
@@ -1023,9 +1054,11 @@ const update = () => {
     backgroundEffects.updateMusicReactiveEffects(16);
   }
 
-  // Draw all particles on top
-  particleEffects.drawSmokeParticles();
-  particleEffects.drawSparkParticles();
+  // Draw 2D fallback particles only when WebGL fluid FX is unavailable
+  if (!fluidFx) {
+    particleEffects.drawSmokeParticles();
+    particleEffects.drawSparkParticles();
+  }
 
   // Cache current keys as a Set for faster lookup
   const currentKeysSet = new Set(engine.getCurrentKeys());
@@ -1066,8 +1099,10 @@ const onResize = () => {
     backgroundEffects.initFloatingParticles();
   }
 
-  // Reinitialize and reposition wave canvas
-  if (waveAnimation && waveCanvasRef.value) {
+  // Reinitialize and reposition wave canvas / fluid FX canvas
+  if (fluidFx) {
+    fluidFx.resize(canvasWidth.value, Math.round(pianoY.value));
+  } else if (waveAnimation && waveCanvasRef.value) {
     repositionWave(pianoY.value);
   }
 
@@ -1126,8 +1161,23 @@ onMounted(async () => {
   loadSavedSelection();
   await initSheet();
   backgroundEffects.initFloatingParticles();
-  initWaveCanvas(pianoY.value);
-  animateWaves();
+
+  // Initialize GPU Navier-Stokes fluid + swirling particle + bloom canvas
+  if (fluidCanvasRef.value) {
+    try {
+      const { createFluidFx } = await import('@/performance/fluidFx');
+      fluidFx = createFluidFx(fluidCanvasRef.value);
+      fluidFx.resize(canvasWidth.value, Math.round(pianoY.value));
+      fluidReady.value = true;
+    } catch (err) {
+      console.warn('Fluid FX unavailable, falling back to 2D wave', err);
+      initWaveCanvas(pianoY.value);
+      animateWaves();
+    }
+  } else {
+    initWaveCanvas(pianoY.value);
+    animateWaves();
+  }
 
   // Setup device detection listeners (includes resize and orientation change)
   setupDeviceListeners();
@@ -1171,9 +1221,13 @@ onUnmounted(() => {
     cancelAnimationFrame(animationFrameId);
   }
 
-  // Stop wave animation
+  // Stop wave animation & dispose GPU fluid FX
   if (waveAnimation) {
     stopWaveAnimation();
+  }
+  if (fluidFx) {
+    fluidFx.dispose();
+    fluidFx = null;
   }
 
   // Clear all active note timeouts
@@ -1294,7 +1348,19 @@ onUnmounted(() => {
   animation: pulse-subtle 2s ease-in-out infinite;
 }
 
-/* Animated Electric Wave Border */
+/* GPU Navier-Stokes Fluid + Three.js Ice-Crystal Note Bars + Swirling Particles */
+.fluid-fx-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 76%;
+  z-index: 12;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* Animated Electric Wave Border (fallback) */
 .wave-border-canvas {
   position: absolute;
   left: 0;

@@ -26,8 +26,7 @@
   position: absolute;
   width: 100%;
   height: 100%;
-  background: linear-gradient(180deg, #2a1a5e 0%, #4d2b8e 50%, #2a1a5e 100%);
-  animation: starsBgHueRotate 8s ease-in-out infinite;
+  background: radial-gradient(ellipse at 50% 82%, #13061a 0%, #06030a 48%, #020104 100%);
   z-index: 0;
   overflow: hidden;
   user-select: none;
@@ -51,6 +50,7 @@
   position: absolute;
   width: 100%;
   height: 100%;
+  opacity: 0.24;
 }
 
 /* Stars Layer 1 - Small stars */
@@ -638,7 +638,7 @@
   background-image: url('/src/assets/fog.png');
   background-size: 2400px 1440px;
   animation: fogMove 60s linear infinite;
-  opacity: 0.4;
+  opacity: 0.08;
   mix-blend-mode: screen;
   top: 0;
   left: 0;
@@ -653,11 +653,16 @@
 .horizon-glow {
   position: absolute;
   width: 100%;
-  height: 30%;
-  background: linear-gradient(0deg, rgba(0, 0, 0, 0), rgba(138, 43, 226, 0.3), rgba(0, 0, 0, 0));
-  opacity: 0.6;
+  height: 22%;
+  background: linear-gradient(
+    0deg,
+    rgba(245, 0, 122, 0.16),
+    rgba(168, 25, 118, 0.06),
+    rgba(0, 0, 0, 0)
+  );
+  opacity: 0.7;
   left: 0;
-  bottom: 80px;
+  bottom: 24%;
   pointer-events: none;
 }
 

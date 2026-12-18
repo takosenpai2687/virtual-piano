@@ -14,7 +14,7 @@ const up = [-0.086, 0.08, 0.05, 0.02, 0.12];
 
 function createSkinTextures() {
   if (typeof document === 'undefined') return null;
-  const size = 256;
+  const size = 512;
   const bumpCanvas = document.createElement('canvas');
   const roughCanvas = document.createElement('canvas');
   bumpCanvas.width = roughCanvas.width = size;
@@ -25,24 +25,24 @@ function createSkinTextures() {
 
   const bImg = bCtx.createImageData(size, size);
   const rImg = rCtx.createImageData(size, size);
-  // Deterministic tileable multi-frequency skin pore & fine-crease micro-grain.
+  // Deterministic tileable multi-frequency skin pore & fine transverse crease micro-grain.
   const hash = (x: number, y: number) => {
     const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
     return s - Math.floor(s);
   };
-  const vnoise = (u: number, v: number, period: number) => {
-    const fx = u * period;
-    const fy = v * period;
+  const vnoise = (u: number, v: number, periodX: number, periodY = periodX) => {
+    const fx = u * periodX;
+    const fy = v * periodY;
     const ix = Math.floor(fx);
     const iy = Math.floor(fy);
     const tx = fx - ix;
     const ty = fy - iy;
     const sx = tx * tx * (3 - 2 * tx);
     const sy = ty * ty * (3 - 2 * ty);
-    const x0 = ((ix % period) + period) % period;
-    const x1 = (x0 + 1) % period;
-    const y0 = ((iy % period) + period) % period;
-    const y1 = (y0 + 1) % period;
+    const x0 = ((ix % periodX) + periodX) % periodX;
+    const x1 = (x0 + 1) % periodX;
+    const y0 = ((iy % periodY) + periodY) % periodY;
+    const y1 = (y0 + 1) % periodY;
     const n00 = hash(x0, y0);
     const n10 = hash(x1, y0);
     const n01 = hash(x0, y1);
@@ -54,14 +54,15 @@ function createSkinTextures() {
     const v = y / size;
     for (let x = 0; x < size; x++) {
       const u = x / size;
-      const coarse = vnoise(u, v, 16);
-      const mid = vnoise(u, v, 48);
-      const fine = vnoise(u, v, 96);
-      // Fine transverse skin lines + subtle pores
-      const grain = coarse * 0.35 + mid * 0.4 + fine * 0.25;
+      const coarse = vnoise(u, v, 20, 20);
+      const mid = vnoise(u, v, 64, 64);
+      const fine = vnoise(u, v, 144, 144);
+      // Subtle anisotropic micro-creases across knuckles & skin tension lines
+      const crease = vnoise(u, v, 24, 96);
+      const grain = coarse * 0.25 + mid * 0.3 + fine * 0.25 + crease * 0.2;
       const bVal = Math.round(Math.max(0, Math.min(255, grain * 255)));
-      // Roughness map centered around ~0.55 with organic specular break-up
-      const rVal = Math.round(Math.max(0, Math.min(255, (0.46 + grain * 0.22) * 255)));
+      // Matte-satin skin roughness (0.50..0.68) so skin never looks plastic/waxy
+      const rVal = Math.round(Math.max(0, Math.min(255, (0.5 + grain * 0.18) * 255)));
       const idx = (y * size + x) * 4;
       bImg.data[idx] = bImg.data[idx + 1] = bImg.data[idx + 2] = bVal;
       bImg.data[idx + 3] = 255;
@@ -76,7 +77,7 @@ function createSkinTextures() {
   const roughnessMap = new T.CanvasTexture(roughCanvas);
   for (const tex of [bumpMap, roughnessMap]) {
     tex.wrapS = tex.wrapT = T.RepeatWrapping;
-    tex.repeat.set(5, 5);
+    tex.repeat.set(6, 6);
     tex.needsUpdate = true;
   }
   return { bumpMap, roughnessMap };
@@ -85,22 +86,23 @@ function createSkinTextures() {
 export function createRig(scene: T.Scene, asset: T.Group) {
   const skinTex = createSkinTextures();
   const mat = new T.MeshPhysicalMaterial({
-    color: 0xdca086,
-    roughness: skinTex ? 1.0 : 0.54,
+    color: 0xdba087,
+    roughness: skinTex ? 1.0 : 0.58,
     metalness: 0,
     vertexColors: true,
-    sheen: 0.3,
-    sheenRoughness: 0.66,
-    sheenColor: new T.Color(0xffb8a0),
-    clearcoat: 0.9,
-    clearcoatRoughness: 0.12,
-    envMapIntensity: 0.52,
+    sheen: 0.34,
+    sheenRoughness: 0.68,
+    sheenColor: new T.Color(0xffb49a),
+    clearcoat: 0.48,
+    clearcoatRoughness: 0.18,
+    envMapIntensity: 0.46,
     ...(skinTex
-      ? { bumpMap: skinTex.bumpMap, bumpScale: 0.0022, roughnessMap: skinTex.roughnessMap }
+      ? { bumpMap: skinTex.bumpMap, bumpScale: 0.0026, roughnessMap: skinTex.roughnessMap }
       : {})
   });
-  // Spatially varying PBR: keep skin soft/matte-satin (clearcoat ~0.04) while
-  // giving fingernails glossy keratin speculars (low roughness, high clearcoat).
+  // Spatially varying PBR + subtle subsurface-scattering terminator warmth:
+  // skin stays soft matte-satin (clearcoat ~0.02), fingernails get satin-gloss
+  // keratin speculars (roughness 0.24, clearcoat 0.48) without wet-plastic glare.
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -123,13 +125,21 @@ export function createRig(scene: T.Scene, asset: T.Group) {
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        roughnessFactor = mix(roughnessFactor, 0.16, vNail);`
+        roughnessFactor = mix(roughnessFactor, 0.24, vNail);`
       )
       .replace(
         '#include <lights_physical_fragment>',
         `#include <lights_physical_fragment>
-        material.clearcoat = mix(0.04, 0.9, vNail);
-        material.clearcoatRoughness = mix(0.52, 0.11, vNail);`
+        material.clearcoat = mix(0.02, 0.48, vNail);
+        material.clearcoatRoughness = mix(0.6, 0.18, vNail);`
+      )
+      .replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+        // Warm subsurface scatter lift in skin mid-shadows (prevents grey clay look)
+        float skinMask = 1.0 - vNail;
+        float sss = (1.0 - clamp(dot(normal, vec3(0.0, 0.0, 1.0)), 0.0, 1.0)) * 0.065 * skinMask;
+        reflectedLight.indirectDiffuse += vec3(0.95, 0.36, 0.24) * sss;`
       );
   };
   // Tint the distal pads, joints, crease AO and anatomically placed fingernails in bind space.
@@ -209,15 +219,19 @@ export function createRig(scene: T.Scene, asset: T.Group) {
       const cx = (tb.xmin + tb.xmax) * 0.5;
       const hx = Math.max(1e-4, (tb.xmax - tb.xmin) * 0.5);
       const v = (y - tb.ymin) / Math.max(1e-4, tb.ymax - tb.ymin);
-      const u = (x - cx) / (hx * (tipIdx === 0 ? 0.78 : 0.74));
-      // Dorsal facing test (thumb nail is rotated slightly outward/radially)
-      const dorsalDot = tipIdx === 0 ? -nz * 0.82 - nx * 0.57 : -nz;
-      const dorsalMask = T.MathUtils.smoothstep(dorsalDot, 0.42, 0.72);
+      const u = (x - cx) / (hx * (tipIdx === 0 ? 0.62 : 0.72));
+      // Strict dorsal-nail facing test so the glossy nail never bleeds onto side skin
+      const dorsalDot = tipIdx === 0 ? -nz * 0.88 - nx * 0.47 : -nz;
+      const dorsalMask =
+        tipIdx === 0
+          ? T.MathUtils.smoothstep(dorsalDot, 0.76, 0.92)
+          : T.MathUtils.smoothstep(dorsalDot, 0.52, 0.8);
 
-      // Rounded oval base at v ≈ 0.30, curved distal tip at v ≈ 0.94
-      const baseCurve = 0.3 + 0.09 * u * u;
-      const tipCurve = 0.94 - 0.08 * u * u;
-      const widthMask = 1 - T.MathUtils.smoothstep(Math.abs(u), 0.78, 1.04);
+      // Rounded oval base & curved distal tip
+      const baseV = tipIdx === 0 ? 0.44 : 0.32;
+      const baseCurve = baseV + 0.08 * u * u;
+      const tipCurve = 0.93 - 0.08 * u * u;
+      const widthMask = 1 - T.MathUtils.smoothstep(Math.abs(u), 0.72, 1.0);
       const lenMask =
         T.MathUtils.smoothstep(v, baseCurve - 0.04, baseCurve + 0.03) *
         (1 - T.MathUtils.smoothstep(v, tipCurve - 0.03, tipCurve + 0.05));

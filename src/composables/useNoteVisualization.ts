@@ -137,19 +137,27 @@ export function useNoteVisualization(
   const drawBubbles = (bubbles: Bubble[]) => {
     if (!ctx.value) return;
     const pianoY = canvasHeight.value * PIANO_TOP_RATIO;
+    const nowSec = performance.now() * 0.001;
 
     ctx.value.save();
     ctx.value.beginPath();
     ctx.value.rect(0, 0, ctx.value.canvas.width, pianoY);
     ctx.value.clip();
 
+    // Deterministic hash for stable per-crystal positions inside each note bar
+    const hash = (n: number) => {
+      const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+      return s - Math.floor(s);
+    };
+
     bubbles.forEach((b) => {
-      ctx.value!.save();
+      const c = ctx.value!;
+      c.save();
 
-      // Create beautiful gradient for each bubble
-      const gradient = ctx.value!.createLinearGradient(b.x, b.y, b.x, b.y + b.height);
+      const radius = Math.min(b.width / 2, b.height / 2);
 
-      // Lighter shade at top, main color at bottom
+      // Restore the original luminous pastel color gradient per note
+      const gradient = c.createLinearGradient(b.x, b.y, b.x, b.y + b.height);
       const mainColor = b.color;
       const lighterColor = lightenColor(mainColor, 30);
       const darkerColor = darkenColor(mainColor, 10);
@@ -158,13 +166,73 @@ export function useNoteVisualization(
       gradient.addColorStop(0.5, mainColor);
       gradient.addColorStop(1, darkerColor);
 
-      ctx.value!.fillStyle = gradient;
-      ctx.value!.shadowColor = mainColor;
-      ctx.value!.shadowBlur = SHADOW_BLUR;
+      c.fillStyle = gradient;
+      c.shadowColor = mainColor;
+      c.shadowBlur = SHADOW_BLUR;
 
-      drawRoundRect(ctx.value!, b.x, b.y, b.width, b.height, b.width / 2, true, false);
+      drawRoundRect(c, b.x, b.y, b.width, b.height, radius, true, false);
 
-      ctx.value!.restore();
+      // Clip inside the note bar to render internal frosted-ice highlight & glittering crystals
+      c.beginPath();
+      c.moveTo(b.x + radius, b.y);
+      c.lineTo(b.x + b.width - radius, b.y);
+      c.quadraticCurveTo(b.x + b.width, b.y, b.x + b.width, b.y + radius);
+      c.lineTo(b.x + b.width, b.y + b.height - radius);
+      c.quadraticCurveTo(b.x + b.width, b.y + b.height, b.x + b.width - radius, b.y + b.height);
+      c.lineTo(b.x + radius, b.y + b.height);
+      c.quadraticCurveTo(b.x, b.y + b.height, b.x, b.y + b.height - radius);
+      c.lineTo(b.x, b.y + radius);
+      c.quadraticCurveTo(b.x, b.y, b.x + radius, b.y);
+      c.closePath();
+      c.clip();
+
+      // Subtle crystalline glass sheen along the left inner edge
+      const sheen = c.createLinearGradient(b.x, b.y, b.x + b.width, b.y);
+      sheen.addColorStop(0, 'rgba(255, 255, 255, 0.34)');
+      sheen.addColorStop(0.32, 'rgba(255, 255, 255, 0.06)');
+      sheen.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      c.fillStyle = sheen;
+      c.fillRect(b.x, b.y, b.width, b.height);
+
+      // Internal shimmering ice-crystal glitter facets (时隐时现)
+      const crystalCount = Math.min(18, Math.max(2, Math.floor(b.height / 24)));
+      const seedBase = b.keyboardRectIndex * 97.3 + Math.round(b.height) * 1.13;
+      for (let i = 0; i < crystalCount; i++) {
+        const s = seedBase + i * 19.7;
+        const fx = hash(s + 1.1);
+        const fy = hash(s + 2.3);
+        const speed = 1.9 + hash(s + 3.7) * 2.8;
+        const phase = hash(s + 5.1) * Math.PI * 2;
+        const wave = Math.sin(nowSec * speed + phase);
+        if (wave <= 0.15) continue;
+        // Sharp crystalline twinkle curve: mostly subtle, briefly sparkling bright
+        const twinkle = Math.pow((wave - 0.15) / 0.85, 3.2);
+        const cx = b.x + b.width * (0.18 + 0.64 * fx);
+        const cy = b.y + b.height * (0.06 + 0.88 * fy);
+        if (cy < -6 || cy > pianoY + 6) continue;
+
+        const r = (1.1 + hash(s + 7.9) * 1.5) * (0.65 + 0.55 * twinkle);
+        // Frosted micro-facet core
+        c.fillStyle = `rgba(255, 255, 255, ${(0.28 + 0.67 * twinkle).toFixed(3)})`;
+        c.beginPath();
+        c.arc(cx, cy, r * 0.55, 0, Math.PI * 2);
+        c.fill();
+
+        // Crisp 4-point ice-crystal star glint on peak shimmer
+        if (twinkle > 0.32) {
+          const arm = r * (1.8 + 1.4 * twinkle);
+          c.strokeStyle = `rgba(255, 255, 255, ${(0.75 * twinkle).toFixed(3)})`;
+          c.lineWidth = 0.8;
+          c.beginPath();
+          c.moveTo(cx - arm, cy);
+          c.lineTo(cx + arm, cy);
+          c.moveTo(cx, cy - arm);
+          c.lineTo(cx, cy + arm);
+          c.stroke();
+        }
+      }
+
+      c.restore();
     });
 
     ctx.value.restore();
