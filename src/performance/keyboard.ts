@@ -42,85 +42,15 @@ function body(black: boolean, left: boolean, right: boolean) {
   return geometry;
 }
 
-function createKeyTextures() {
-  if (typeof document === 'undefined') return null;
-  const makeGrain = (baseRough: number, variance: number, streakX: number, streakY: number) => {
-    const size = 256;
-    const bCanvas = document.createElement('canvas');
-    const rCanvas = document.createElement('canvas');
-    bCanvas.width = rCanvas.width = size;
-    bCanvas.height = rCanvas.height = size;
-    const bCtx = bCanvas.getContext('2d');
-    const rCtx = rCanvas.getContext('2d');
-    if (!bCtx || !rCtx) return null;
-    const bImg = bCtx.createImageData(size, size);
-    const rImg = rCtx.createImageData(size, size);
-    const hash = (x: number, y: number) => {
-      const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
-      return s - Math.floor(s);
-    };
-    const vn = (u: number, v: number, px: number, py: number) => {
-      const fx = u * px,
-        fy = v * py;
-      const ix = Math.floor(fx),
-        iy = Math.floor(fy);
-      const tx = fx - ix,
-        ty = fy - iy;
-      const sx = tx * tx * (3 - 2 * tx),
-        sy = ty * ty * (3 - 2 * ty);
-      const x0 = ((ix % px) + px) % px,
-        x1 = (x0 + 1) % px;
-      const y0 = ((iy % py) + py) % py,
-        y1 = (y0 + 1) % py;
-      return (
-        (hash(x0, y0) * (1 - sx) + hash(x1, y0) * sx) * (1 - sy) +
-        (hash(x0, y1) * (1 - sx) + hash(x1, y1) * sx) * sy
-      );
-    };
-    for (let y = 0; y < size; y++) {
-      const v = y / size;
-      for (let x = 0; x < size; x++) {
-        const u = x / size;
-        const g =
-          vn(u, v, streakX, streakY) * 0.55 +
-          vn(u, v, streakX * 2, streakY * 2) * 0.3 +
-          vn(u, v, 64, 64) * 0.15;
-        const bv = Math.round(Math.max(0, Math.min(255, g * 255)));
-        const rv = Math.round(Math.max(0, Math.min(255, (baseRough + g * variance) * 255)));
-        const idx = (y * size + x) * 4;
-        bImg.data[idx] = bImg.data[idx + 1] = bImg.data[idx + 2] = bv;
-        bImg.data[idx + 3] = 255;
-        rImg.data[idx] = rImg.data[idx + 1] = rImg.data[idx + 2] = rv;
-        rImg.data[idx + 3] = 255;
-      }
-    }
-    bCtx.putImageData(bImg, 0, 0);
-    rCtx.putImageData(rImg, 0, 0);
-    const bumpMap = new T.CanvasTexture(bCanvas);
-    const roughnessMap = new T.CanvasTexture(rCanvas);
-    for (const tex of [bumpMap, roughnessMap]) {
-      tex.wrapS = tex.wrapT = T.RepeatWrapping;
-      tex.repeat.set(0.35, 0.25);
-      tex.needsUpdate = true;
-    }
-    return { bumpMap, roughnessMap };
-  };
-  return {
-    ivory: makeGrain(0.14, 0.1, 28, 6),
-    ebony: makeGrain(0.11, 0.14, 44, 6)
-  };
-}
-
 export function createKeyboard(scene: T.Scene) {
-  const keyTex = createKeyTextures();
   const blackAt = new Map<number, number>(),
     whiteAt: number[] = [];
   const centers = Array.from({ length: KEY_COUNT }, (_, i) => keyCenter(i + MIN_KEY));
   centers.forEach((x, i) => (Number.isInteger(x) ? blackAt.set(x, i) : whiteAt.push(i)));
   const geometries = new Map<string, T.BufferGeometry>();
 
-  const ivory = new T.Color('#f2f0eb'),
-    ebony = new T.Color('#14161d'),
+  const ivory = new T.Color('#f1f0ec'),
+    ebony = new T.Color('#101218'),
     accent = new T.Color('#ed2462');
 
   const bedWidth = RIGHT_EDGE - LEFT_EDGE; // 52 white keys
@@ -145,21 +75,15 @@ export function createKeyboard(scene: T.Scene) {
       right = blackAt.has(x + 0.5);
     const id = [black, left, right].join('/');
     if (!geometries.has(id)) geometries.set(id, body(black, left, right));
-    const tex = black ? keyTex?.ebony : keyTex?.ivory;
+    // Authentic concert grand finish: deep matte-satin ebony top (only the 3D
+    // beveled edges catch crisp rim highlights, no full-face mirror glare) & satin ivory.
     const material = new T.MeshPhysicalMaterial({
       color: black ? ebony : ivory,
-      roughness: tex ? 1.0 : black ? 0.18 : 0.2,
-      metalness: black ? 0.05 : 0,
-      clearcoat: black ? 0.8 : 0.62,
-      clearcoatRoughness: black ? 0.13 : 0.15,
-      envMapIntensity: black ? 1.4 : 1.05,
-      ...(tex
-        ? {
-            bumpMap: tex.bumpMap,
-            bumpScale: black ? 0.0022 : 0.0012,
-            roughnessMap: tex.roughnessMap
-          }
-        : {})
+      roughness: black ? 0.64 : 0.38,
+      metalness: 0,
+      clearcoat: black ? 0.05 : 0.16,
+      clearcoatRoughness: black ? 0.42 : 0.3,
+      envMapIntensity: black ? 0.2 : 0.36
     });
     const mesh = new T.Mesh(geometries.get(id), material);
     mesh.position.set(x, 0, black ? blackHeight : 0);
@@ -225,10 +149,6 @@ export function createKeyboard(scene: T.Scene) {
       keys.forEach((k) => k.mesh.material.dispose());
       keybedGeom.dispose();
       keybedMat.dispose();
-      keyTex?.ivory?.bumpMap.dispose();
-      keyTex?.ivory?.roughnessMap.dispose();
-      keyTex?.ebony?.bumpMap.dispose();
-      keyTex?.ebony?.roughnessMap.dispose();
     }
   };
 }

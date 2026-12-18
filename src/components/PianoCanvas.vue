@@ -419,6 +419,9 @@ const reset = async () => {
     keyboardInteraction.cleanup();
   }
 
+  // Clear fluid canvas, waves, flares and particles when switching songs or stopping
+  fluidFx?.clear();
+
   await initSheet();
 };
 

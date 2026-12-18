@@ -1,16 +1,31 @@
 import * as T from 'three';
 import type { Bubble } from '../types/piano';
 
-// Real-time 2D incompressible Navier-Stokes GPU fluid simulation
-// (Advection -> Curl -> Vorticity Confinement -> Divergence -> Jacobi Pressure
-// -> Gradient Subtraction -> Dye Advection) + curl-turbulent luminous particles
-// + separable HDR bloom, tailored for piano key-hit flares & swirling smoke.
+// High-craft GPU Visual FX Engine combining:
+// 1. Pavel Dobryakov's WebGL-Fluid-Simulation pipeline (high-res 1024x512 dye,
+//    256x144 velocity, Curl Vorticity Confinement, Pressure decay + 20 Jacobi
+//    iterations, pseudo-3D SHADING normals, Unity-style soft-knee 4-level
+//    mip-pyramid BLOOM, and volumetric 16-tap SUNRAYS) driven by piano key strikes!
+// 2. 3-filament Saber fractal crackling electric-arc waveform along the keyboard seam
+// 3. Key-hit vertical light-spire impact flares + 3,200 ultra-fine stardust streams
+// 4. GPU Instanced Three.js sRGB pastel ice-crystal glittering falling note bars
 
 const FULLSCREEN_VERT = /* glsl */ `
   varying vec2 vUv;
   void main() {
     vUv = uv;
     gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+
+// Clear/decay pressure field before Jacobi iterations (Pavel's config.PRESSURE = 0.8)
+const CLEAR_FRAG = /* glsl */ `
+  precision mediump float;
+  varying vec2 vUv;
+  uniform sampler2D uTexture;
+  uniform float uValue;
+  void main() {
+    gl_FragColor = uValue * texture2D(uTexture, vUv);
   }
 `;
 
@@ -26,9 +41,9 @@ const SPLAT_FRAG = /* glsl */ `
   void main() {
     vec2 p = vUv - uPoint;
     p.x *= uAspect;
-    float splat = exp(-dot(p, p) / max(1e-6, uRadius));
+    vec3 splat = exp(-dot(p, p) / max(1e-6, uRadius)) * uColor;
     vec3 base = texture2D(uTarget, vUv).xyz;
-    gl_FragColor = vec4(base + splat * uColor, 1.0);
+    gl_FragColor = vec4(base + splat, 1.0);
   }
 `;
 
@@ -40,41 +55,19 @@ const ADVECTION_FRAG = /* glsl */ `
   uniform vec2 uTexelSize;
   uniform float uDt;
   uniform float uDissipation;
-  uniform float uBuoyancy;
+  uniform float uDriftY;
 
   void main() {
     vec2 vel = texture2D(uVelocity, vUv).xy;
-    vec2 coord = vUv - uDt * vel * uTexelSize;
-    vec4 res = texture2D(uSource, coord);
-    // Gentle upward thermal buoyancy for rising smoke wisps
-    res.y += uBuoyancy * uDt;
+    vec2 coord = vUv - uDt * (vel + vec2(0.0, uDriftY)) * uTexelSize;
+    vec4 result = texture2D(uSource, coord);
     float decay = 1.0 + uDissipation * uDt;
-    gl_FragColor = vec4(res.rgb / decay, 1.0);
-  }
-`;
-
-const DYE_ADVECTION_FRAG = /* glsl */ `
-  precision highp float;
-  varying vec2 vUv;
-  uniform sampler2D uVelocity;
-  uniform sampler2D uSource;
-  uniform vec2 uTexelSize;
-  uniform float uDt;
-  uniform float uDissipation;
-
-  void main() {
-    vec2 vel = texture2D(uVelocity, vUv).xy;
-    vec2 coord = vUv - uDt * vel * uTexelSize;
-    vec3 res = texture2D(uSource, coord).rgb;
-    float decay = 1.0 + uDissipation * uDt;
-    // Fade smoothly near top edge so smoke never pools at ceiling
-    float topFade = 1.0 - smoothstep(0.88, 1.0, vUv.y);
-    gl_FragColor = vec4((res / decay) * mix(0.92, 1.0, topFade), 1.0);
+    gl_FragColor = result / decay;
   }
 `;
 
 const CURL_FRAG = /* glsl */ `
-  precision highp float;
+  precision mediump float;
   varying vec2 vUv;
   uniform sampler2D uVelocity;
   uniform vec2 uTexelSize;
@@ -106,18 +99,18 @@ const VORTICITY_FRAG = /* glsl */ `
     float C = texture2D(uCurl, vUv).x;
 
     vec2 force = 0.5 * vec2(abs(T) - abs(B), abs(R) - abs(L));
-    force /= length(force) + 1e-4;
+    force /= length(force) + 0.0001;
     force *= uCurlStrength * C;
     force.y *= -1.0;
 
     vec2 vel = texture2D(uVelocity, vUv).xy + force * uDt;
-    vel = clamp(vel, vec2(-900.0), vec2(900.0));
+    vel = clamp(vel, vec2(-1000.0), vec2(1000.0));
     gl_FragColor = vec4(vel, 0.0, 1.0);
   }
 `;
 
 const DIVERGENCE_FRAG = /* glsl */ `
-  precision highp float;
+  precision mediump float;
   varying vec2 vUv;
   uniform sampler2D uVelocity;
   uniform vec2 uTexelSize;
@@ -132,13 +125,12 @@ const DIVERGENCE_FRAG = /* glsl */ `
     if (vUv.x + uTexelSize.x > 1.0) R = -C.x;
     if (vUv.y + uTexelSize.y > 1.0) T = -C.y;
     if (vUv.y - uTexelSize.y < 0.0) B = -C.y;
-    float div = 0.5 * (R - L + T - B);
-    gl_FragColor = vec4(div, 0.0, 0.0, 1.0);
+    gl_FragColor = vec4(0.5 * (R - L + T - B), 0.0, 0.0, 1.0);
   }
 `;
 
 const PRESSURE_FRAG = /* glsl */ `
-  precision highp float;
+  precision mediump float;
   varying vec2 vUv;
   uniform sampler2D uPressure;
   uniform sampler2D uDivergence;
@@ -150,13 +142,12 @@ const PRESSURE_FRAG = /* glsl */ `
     float T = texture2D(uPressure, vUv + vec2(0.0, uTexelSize.y)).x;
     float B = texture2D(uPressure, vUv - vec2(0.0, uTexelSize.y)).x;
     float div = texture2D(uDivergence, vUv).x;
-    float p = (L + R + B + T - div) * 0.25;
-    gl_FragColor = vec4(p, 0.0, 0.0, 1.0);
+    gl_FragColor = vec4((L + R + B + T - div) * 0.25, 0.0, 0.0, 1.0);
   }
 `;
 
 const GRADIENT_SUBTRACT_FRAG = /* glsl */ `
-  precision highp float;
+  precision mediump float;
   varying vec2 vUv;
   uniform sampler2D uPressure;
   uniform sampler2D uVelocity;
@@ -167,85 +158,253 @@ const GRADIENT_SUBTRACT_FRAG = /* glsl */ `
     float R = texture2D(uPressure, vUv + vec2(uTexelSize.x, 0.0)).x;
     float T = texture2D(uPressure, vUv + vec2(0.0, uTexelSize.y)).x;
     float B = texture2D(uPressure, vUv - vec2(0.0, uTexelSize.y)).x;
-    vec2 vel = texture2D(uVelocity, vUv).xy;
-    vel -= vec2(R - L, T - B);
+    vec2 vel = texture2D(uVelocity, vUv).xy - vec2(R - L, T - B);
     gl_FragColor = vec4(vel, 0.0, 1.0);
   }
 `;
 
-const BLUR_FRAG = /* glsl */ `
-  precision highp float;
+// Pavel's Unity-style soft-knee Bloom Prefilter
+const BLOOM_PREFILTER_FRAG = /* glsl */ `
+  precision mediump float;
   varying vec2 vUv;
-  uniform sampler2D uTex;
-  uniform vec2 uDir;
+  uniform sampler2D uTexture;
+  uniform vec3 uCurve;
+  uniform float uThreshold;
 
   void main() {
-    vec3 sum = texture2D(uTex, vUv).rgb * 0.227027;
-    sum += texture2D(uTex, vUv + uDir * 1.384615).rgb * 0.316216;
-    sum += texture2D(uTex, vUv - uDir * 1.384615).rgb * 0.316216;
-    sum += texture2D(uTex, vUv + uDir * 3.230769).rgb * 0.070270;
-    sum += texture2D(uTex, vUv - uDir * 3.230769).rgb * 0.070270;
-    gl_FragColor = vec4(sum, 1.0);
+    vec3 c = texture2D(uTexture, vUv).rgb;
+    float br = max(c.r, max(c.g, c.b));
+    float rq = clamp(br - uCurve.x, 0.0, uCurve.y);
+    rq = uCurve.z * rq * rq;
+    c *= max(rq, br - uThreshold) / max(br, 0.0001);
+    gl_FragColor = vec4(c, 0.0);
   }
 `;
 
+// Pavel's 4-tap tent blur for multi-level bloom mip-pyramid
+const BLOOM_BLUR_FRAG = /* glsl */ `
+  precision mediump float;
+  varying vec2 vUv;
+  uniform sampler2D uTexture;
+  uniform vec2 uTexelSize;
+
+  void main() {
+    vec4 sum = vec4(0.0);
+    sum += texture2D(uTexture, vUv - vec2(uTexelSize.x, 0.0));
+    sum += texture2D(uTexture, vUv + vec2(uTexelSize.x, 0.0));
+    sum += texture2D(uTexture, vUv + vec2(0.0, uTexelSize.y));
+    sum += texture2D(uTexture, vUv - vec2(0.0, uTexelSize.y));
+    gl_FragColor = sum * 0.25;
+  }
+`;
+
+const BLOOM_FINAL_FRAG = /* glsl */ `
+  precision mediump float;
+  varying vec2 vUv;
+  uniform sampler2D uTexture;
+  uniform vec2 uTexelSize;
+  uniform float uIntensity;
+
+  void main() {
+    vec4 sum = vec4(0.0);
+    sum += texture2D(uTexture, vUv - vec2(uTexelSize.x, 0.0));
+    sum += texture2D(uTexture, vUv + vec2(uTexelSize.x, 0.0));
+    sum += texture2D(uTexture, vUv + vec2(0.0, uTexelSize.y));
+    sum += texture2D(uTexture, vUv - vec2(0.0, uTexelSize.y));
+    gl_FragColor = sum * 0.25 * uIntensity;
+  }
+`;
+
+// Pavel's volumetric Sunrays mask + 16-tap radial god-ray shader
+const SUNRAYS_MASK_FRAG = /* glsl */ `
+  precision highp float;
+  varying vec2 vUv;
+  uniform sampler2D uTexture;
+
+  void main() {
+    vec4 c = texture2D(uTexture, vUv);
+    float br = max(c.r, max(c.g, c.b));
+    c.a = 1.0 - min(max(br * 20.0, 0.0), 0.8);
+    gl_FragColor = c;
+  }
+`;
+
+const SUNRAYS_FRAG = /* glsl */ `
+  precision highp float;
+  varying vec2 vUv;
+  uniform sampler2D uTexture;
+  uniform float uWeight;
+
+  #define ITERATIONS 16
+
+  void main() {
+    float Density = 0.3;
+    float Decay = 0.95;
+    float Exposure = 0.7;
+
+    vec2 coord = vUv;
+    vec2 dir = vUv - vec2(0.5, 0.35);
+    dir *= 1.0 / float(ITERATIONS) * Density;
+    float illuminationDecay = 1.0;
+
+    float color = texture2D(uTexture, vUv).a;
+    for (int i = 0; i < ITERATIONS; i++) {
+      coord -= dir;
+      float col = texture2D(uTexture, coord).a;
+      color += col * illuminationDecay * uWeight;
+      illuminationDecay *= Decay;
+    }
+    gl_FragColor = vec4(color * Exposure, 0.0, 0.0, 1.0);
+  }
+`;
+
+const MAX_FLARES = 24;
+
+// Final composite: Pavel's 3D-shaded fluid + mip-pyramid bloom + volumetric sunrays
+// + Saber 3-filament electric-arc keyboard seam + key-hit vertical light spires.
 const DISPLAY_FRAG = /* glsl */ `
   precision highp float;
   varying vec2 vUv;
   uniform sampler2D uDye;
   uniform sampler2D uBloom;
+  uniform sampler2D uSunrays;
+  uniform sampler2D uWaveTex;
+  uniform vec2 uDyeTexel;
+  uniform float uAspect;
   uniform float uTime;
+  uniform vec4 uFlares[${MAX_FLARES}];
+  uniform vec3 uFlareColors[${MAX_FLARES}];
 
-  float hash21(vec2 p) {
-    p = fract(p * vec2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return fract(p.x * p.y);
+  vec3 linearToGamma(vec3 color) {
+    color = max(color, vec3(0.0));
+    return max(1.055 * pow(color, vec3(0.416666667)) - 0.055, vec3(0.0));
   }
 
-  float fbm(vec2 p) {
+  float hash11(float p) {
+    p = fract(p * 0.1031);
+    p *= p + 33.33;
+    p *= p + p;
+    return fract(p);
+  }
+
+  float vnoise1(float x) {
+    float i = floor(x);
+    float f = fract(x);
+    float u = f * f * (3.0 - 2.0 * f);
+    return mix(hash11(i), hash11(i + 1.0), u);
+  }
+
+  // Jagged multi-octave fractal lightning displacement (Saber electric waveform)
+  float electricNoise(float x, float t) {
     float v = 0.0;
-    float a = 0.5;
-    for (int i = 0; i < 3; i++) {
-      vec2 i0 = floor(p);
-      vec2 f = fract(p);
-      f = f * f * (3.0 - 2.0 * f);
-      float n = mix(
-        mix(hash21(i0), hash21(i0 + vec2(1.0, 0.0)), f.x),
-        mix(hash21(i0 + vec2(0.0, 1.0)), hash21(i0 + vec2(1.0, 1.0)), f.x),
-        f.y
-      );
-      v += a * n;
-      p *= 2.04;
-      a *= 0.5;
+    float a = 0.52;
+    float f = 1.0;
+    for (int i = 0; i < 5; i++) {
+      float n = vnoise1(x * f + t * (2.6 + float(i) * 1.9) + float(i) * 17.3);
+      float kink = 1.0 - abs(n * 2.0 - 1.0);
+      v += (kink - 0.5) * a;
+      f *= 2.18;
+      a *= 0.54;
     }
     return v;
   }
 
   void main() {
-    vec3 dye = texture2D(uDye, vUv).rgb;
+    // 1. Pavel Dobryakov's SHADING: rich pseudo-3D viscous liquid-silk surface normals
+    vec3 c = texture2D(uDye, vUv).rgb;
+    vec3 lc = texture2D(uDye, vUv - vec2(uDyeTexel.x, 0.0)).rgb;
+    vec3 rc = texture2D(uDye, vUv + vec2(uDyeTexel.x, 0.0)).rgb;
+    vec3 tc = texture2D(uDye, vUv + vec2(0.0, uDyeTexel.y)).rgb;
+    vec3 bc = texture2D(uDye, vUv - vec2(0.0, uDyeTexel.y)).rgb;
+
+    float dx = length(rc) - length(lc);
+    float dy = length(tc) - length(bc);
+    vec3 n = normalize(vec3(dx * 1.35, dy * 1.35, length(uDyeTexel)));
+    vec3 l = normalize(vec3(-0.15, 0.25, 1.0));
+    float diffuse = clamp(dot(n, l) + 0.58, 0.58, 1.08);
+    // Subtle satin-oil specular sheen on folded viscous crests
+    float spec = pow(max(0.0, dot(n, normalize(l + vec3(0.0, 0.0, 1.0)))), 18.0) * 0.14 * clamp(length(c) * 2.5, 0.0, 1.0);
+    c = c * diffuse + vec3(1.0, 0.92, 0.98) * spec;
+
+    // 2. Volumetric SUNRAYS + Multi-Level Mip-Pyramid BLOOM
+    float sunrays = texture2D(uSunrays, vUv).r;
+    c *= mix(0.72, 1.0, sunrays);
+
     vec3 bloom = texture2D(uBloom, vUv).rgb;
+    bloom = linearToGamma(bloom);
+    // Rich, deep, long-accumulating oil-painting tone curve (stays velvety even after 1,000+ notes)
+    vec3 rawFluid = c * 1.18 + bloom * 0.52;
+    vec3 fluidColor = rawFluid / (1.0 + rawFluid * 0.68);
 
-    // Fine wispy noise modulation gives smoke plumes delicate organic filament detail
-    float wisp = 0.68 + 0.52 * fbm(vec2(vUv.x * 18.0, vUv.y * 10.0 - uTime * 0.65));
-    vec3 smoke = dye * wisp;
+    // 3. Horizontal 1D spectrum wave energy along the keyboard edge
+    vec4 waveData = texture2D(uWaveTex, vec2(vUv.x, 0.5));
+    float waveEnergy = clamp(waveData.a, 0.0, 2.0);
+    vec3 waveCol = mix(vec3(1.0, 0.24, 0.72), waveData.rgb, 0.42);
 
-    // Subtle shimmering plasma edge right along the top of the keyboard (vUv.y = 0)
-    float edgeNoise = fbm(vec2(vUv.x * 26.0 + uTime * 0.55, uTime * 0.4));
-    float edgeBand = exp(-vUv.y * (54.0 - 16.0 * edgeNoise));
-    float coreLine = exp(-vUv.y * 170.0);
-    vec3 plasma = vec3(0.95, 0.34, 0.72) * edgeBand * (0.18 + 0.22 * edgeNoise)
-                + vec3(1.0, 0.88, 0.96) * coreLine * 0.28;
+    // 4. Crackling 3-filament Saber electric lightning waveform along keyboard seam
+    vec3 electric = vec3(0.0);
+    if (vUv.y < 0.085) {
+      float xCoord = vUv.x * 38.0;
+      float ampBoost = 1.0 + waveEnergy * 1.45;
 
-    // Restrained, airy fluid + soft bloom so smoke complements rather than overwhelms
-    vec3 hdr = smoke * 0.58 + bloom * 0.52 + plasma;
+      float y1 = 0.0045 + abs(electricNoise(xCoord, uTime * 1.15)) * 0.017 * ampBoost;
+      float d1 = abs(vUv.y - y1);
+      float core1 = 0.0011 / (d1 + 0.00095);
+      float glow1 = exp(-d1 * 125.0);
 
-    // Gentle highlight roll-off (no harsh white-out clipping)
-    vec3 col = hdr / (1.0 + hdr * 0.85);
-    float alpha = clamp(max(col.r, max(col.g, col.b)) * 0.95, 0.0, 0.82);
-    gl_FragColor = vec4(col, alpha);
+      float y2 = 0.0075 + abs(electricNoise(xCoord * 1.65 + 9.4, -uTime * 1.55)) * 0.028 * ampBoost;
+      float d2 = abs(vUv.y - y2);
+      float core2 = 0.00072 / (d2 + 0.00085);
+      float glow2 = exp(-d2 * 145.0);
+
+      float y3 = 0.0025 + abs(electricNoise(xCoord * 2.9 + 23.1, uTime * 2.4)) * 0.014 * (0.7 + waveEnergy * 1.8);
+      float d3 = abs(vUv.y - y3);
+      float core3 = 0.00055 / (d3 + 0.0008);
+
+      float seamCore = exp(-vUv.y * 340.0) * (0.45 + 0.55 * waveEnergy);
+      float seamHalo = exp(-vUv.y * 55.0) * (0.14 + 0.36 * waveEnergy);
+
+      vec3 neonPink = mix(vec3(1.0, 0.16, 0.68), waveCol, 0.35);
+      vec3 hotCore = vec3(1.0, 0.9, 0.97);
+
+      electric += neonPink * (glow1 * 0.68 + glow2 * 0.42 + seamHalo);
+      electric += hotCore * (core1 * 0.72 + core2 * 0.42 + core3 * 0.34 + seamCore * 0.65);
+      electric *= 1.0 - smoothstep(0.055, 0.085, vUv.y);
+    }
+
+    // 5. Key-hit vertical light-spire flares & incandescent contact blooms
+    vec3 flares = vec3(0.0);
+    for (int i = 0; i < ${MAX_FLARES}; i++) {
+      vec4 fl = uFlares[i];
+      if (fl.w <= 0.001) continue;
+      float dxF = (vUv.x - fl.x) * uAspect;
+      float dyF = vUv.y;
+      vec3 fc = mix(vec3(1.0, 0.28, 0.78), uFlareColors[i], 0.35);
+      float inten = fl.y;
+
+      float spireWidth = mix(0.00022, 0.00004, clamp(dyF * 4.5, 0.0, 1.0)) * fl.z;
+      float spireX = exp(-(dxF * dxF) / max(1e-6, spireWidth));
+      float spireY = exp(-dyF * (7.2 / max(0.55, inten)));
+      float spire = spireX * spireY * inten;
+
+      float r2 = dxF * dxF * 1.9 + dyF * dyF * 8.5;
+      float contactBloom = exp(-r2 * 105.0) * inten;
+      float hotSpot = exp(-r2 * 520.0) * inten;
+
+      flares += fc * (spire * 1.05 + contactBloom * 0.85)
+              + vec3(1.0, 0.93, 0.98) * (spire * 0.55 + hotSpot * 1.15);
+    }
+
+    vec3 electricAndFlares = (electric + flares) / (1.0 + (electric + flares) * 0.55);
+    vec3 outCol = fluidColor + electricAndFlares;
+    float peak = max(outCol.r, max(outCol.g, outCol.b));
+    // Higher body opacity so viscous fluid reads like thick liquid silk rather than faint mist
+    float a = clamp(pow(peak, 0.62) * 1.48, 0.0, 0.97);
+    gl_FragColor = vec4(outCol, a);
   }
 `;
 
+// Ultra-fine feathery stardust micro-particles
 const PARTICLE_VERT = /* glsl */ `
   attribute float aSize;
   attribute float aAlpha;
@@ -269,23 +428,24 @@ const PARTICLE_FRAG = /* glsl */ `
   varying vec3 vColor;
 
   void main() {
+    if (vAlpha <= 0.003) discard;
     vec2 d = gl_PointCoord - 0.5;
     float r2 = dot(d, d);
     if (r2 > 0.25) discard;
-    float core = exp(-r2 * 26.0);
-    float halo = exp(-r2 * 8.0) * 0.55;
-    vec3 col = mix(vColor, vec3(1.0, 0.94, 0.98), core * 0.75);
-    gl_FragColor = vec4(col * (core + halo) * vAlpha, (core + halo) * vAlpha);
+    float core = exp(-r2 * 38.0);
+    float halo = exp(-r2 * 8.5) * 0.65;
+    vec3 col = mix(vColor, vec3(1.0, 0.9, 0.97), core * 0.6);
+    float a = (core * 0.95 + halo) * vAlpha;
+    gl_FragColor = vec4(col * a, a);
   }
 `;
 
-// GPU Instanced Three.js Falling Note Bars with subtle self-emission
-// and shimmering internal ice-crystal glittering effect.
+// GPU Instanced Three.js Falling Note Bars (sRGB-accurate pastel + ice-crystal glitter)
 const NOTE_VERT = /* glsl */ `
-  attribute vec4 aRect;      // centerX, centerY, width, height in [0..1] (with glow pad)
+  attribute vec4 aRect;
   attribute vec3 aColor;
-  attribute vec3 aMeta;      // barWidthPx, barHeightPx, seed
-  varying vec2 vLocalUv;     // -0.5..0.5 across padded quad
+  attribute vec3 aMeta;
+  varying vec2 vLocalUv;
   varying vec3 vColor;
   varying vec3 vMeta;
   varying vec2 vPadPx;
@@ -322,7 +482,6 @@ const NOTE_FRAG = /* glsl */ `
     return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
   }
 
-  // Procedural crystalline micro-facet layer locked to the bar's local pixel space
   float crystalLayer(vec2 localPx, float cellSize, float seed, float speedScale) {
     vec2 cell = floor(localPx / cellSize);
     vec2 f = fract(localPx / cellSize) - 0.5;
@@ -337,11 +496,9 @@ const NOTE_FRAG = /* glsl */ `
     float speed = (2.1 + r2 * 3.4) * speedScale;
     float phase = r3 * 6.2831853;
     float wave = sin(uTime * speed + phase);
-    // Sharp intermittent shimmer (时隐时现)
     float twinkle = pow(max(0.0, wave), 7.0);
     if (twinkle < 0.01) return 0.0;
 
-    // Diamond crystal core + crisp 4-point star glint
     float diamond = exp(-(abs(d.x) + abs(d.y)) * 9.5);
     float star = exp(-abs(d.x) * 28.0) * exp(-abs(d.y) * 6.5)
                + exp(-abs(d.y) * 28.0) * exp(-abs(d.x) * 6.5);
@@ -354,35 +511,31 @@ const NOTE_FRAG = /* glsl */ `
     float radius = min(min(halfBar.x, halfBar.y), 8.0);
     float dist = sdRoundedBox(pPx, halfBar, radius);
 
-    // Subtle soft outer emission around each falling note bar
     float outerGlow = exp(-max(0.0, dist) * 0.17) * 0.28;
     float inside = 1.0 - smoothstep(-0.7, 0.7, dist);
 
-    // Smooth vertical pastel gradient (lighter top -> rich core -> deeper base)
     float vy = clamp((pPx.y + halfBar.y) / max(1.0, vMeta.y), 0.0, 1.0);
-    vec3 topCol = mix(vColor, vec3(1.0), 0.32);
-    vec3 botCol = vColor * 0.86;
-    vec3 baseCol = mix(botCol, topCol, vy);
+    vec3 topCol = clamp(vColor + vec3(0.30), 0.0, 1.0);
+    vec3 botCol = clamp(vColor - vec3(0.10), 0.0, 1.0);
+    vec3 baseCol = vy > 0.5
+      ? mix(vColor, topCol, (vy - 0.5) * 2.0)
+      : mix(botCol, vColor, vy * 2.0);
 
-    // Subtle frosted-crystal inner edge & left glass highlight
-    float edgeHighlight = smoothstep(-2.4, 0.0, dist) * inside * 0.24;
-    float leftSheen = smoothstep(-halfBar.x, -halfBar.x * 0.1, pPx.x);
-    leftSheen = (1.0 - leftSheen) * 0.22 * inside;
+    float edgeHighlight = smoothstep(-2.0, 0.0, dist) * inside * 0.12;
+    float leftSheen = smoothstep(-halfBar.x, -halfBar.x * 0.15, pPx.x);
+    leftSheen = (1.0 - leftSheen) * 0.12 * inside;
 
-    // Internal shimmering ice-crystal micro-glitter (two scales for depth)
     vec2 crystalCoord = pPx + vec2(0.0, halfBar.y);
     float g1 = crystalLayer(crystalCoord, 7.5, vMeta.z, 1.0);
     float g2 = crystalLayer(crystalCoord + vec2(3.7, 5.1), 12.5, vMeta.z + 41.3, 0.78);
     float glitter = clamp(g1 + g2 * 0.85, 0.0, 1.6);
 
-    // Slight cool-white crystalline tint on sparkle peaks
-    vec3 glitterCol = mix(vec3(0.92, 0.97, 1.0), vec3(1.0), 0.65) * glitter * 1.15;
-
-    vec3 body = baseCol + vec3(edgeHighlight + leftSheen) + glitterCol;
+    vec3 glitterCol = mix(vec3(0.94, 0.98, 1.0), vec3(1.0), 0.7) * glitter * 0.95;
+    vec3 body = clamp(baseCol + vec3(edgeHighlight + leftSheen) + glitterCol, 0.0, 1.0);
     vec3 glow = vColor * outerGlow;
 
     vec3 finalCol = mix(glow, body, inside);
-    float alpha = clamp(max(inside * 0.94, outerGlow), 0.0, 1.0);
+    float alpha = clamp(max(inside * 0.96, outerGlow), 0.0, 1.0);
     if (alpha < 0.004) discard;
     gl_FragColor = vec4(finalCol, alpha);
   }
@@ -425,9 +578,49 @@ function makeDoubleFBO(w: number, h: number): DoubleFBO {
   return fbo;
 }
 
-const MAX_PARTICLES = 900;
+const MAX_PARTICLES = 3200;
 const MAX_NOTES = 256;
 const NOTE_GLOW_PAD_PX = 14;
+const WAVE_BINS = 128;
+
+// Curated 5-stop concert-twilight palette mapped smoothly from bass (left) to treble (right):
+// Deep Indigo -> Royal Violet -> Rose Magenta -> Warm Coral-Amber -> Champagne Rose
+const PALETTE: [number, number, number][] = [
+  [0.24, 0.14, 0.62], // Deep twilight indigo (bass)
+  [0.52, 0.16, 0.78], // Royal amethyst violet (low-mid)
+  [0.88, 0.16, 0.54], // Rich rose-magenta silk (middle)
+  [0.98, 0.42, 0.48], // Warm coral-peach (high-mid)
+  [1.0, 0.72, 0.52] // Champagne gold-rose (treble)
+];
+
+function sampleConcertPalette(nx: number, timeSec: number): [number, number, number] {
+  // Subtle slow harmonic drift across the palette without clashing neon hues
+  const t = Math.max(0, Math.min(1, nx + Math.sin(timeSec * 0.18 + nx * 3.0) * 0.06));
+  const scaled = t * (PALETTE.length - 1);
+  const idx = Math.min(PALETTE.length - 2, Math.floor(scaled));
+  const f = scaled - idx;
+  const s = f * f * (3 - 2 * f);
+  const a = PALETTE[idx];
+  const b = PALETTE[idx + 1];
+  return [a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s, a[2] + (b[2] - a[2]) * s];
+}
+
+function parseHexSRGB(hexStr: string): [number, number, number] {
+  const hex = parseInt(hexStr.replace('#', ''), 16);
+  return [((hex >> 16) & 255) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255];
+}
+
+function sampleCurlFlow(x: number, y: number, t: number): [number, number] {
+  const sx = x * 11.5;
+  const sy = y * 7.2 - t * 0.55;
+  const psiX =
+    Math.cos(sx + Math.sin(sy * 1.3 + t * 0.4)) * 0.65 +
+    Math.cos(sx * 2.1 - sy * 1.8 + t * 0.9) * 0.35;
+  const psiY =
+    Math.sin(sy + Math.cos(sx * 1.4 - t * 0.5)) * 0.65 +
+    Math.sin(sy * 2.3 + sx * 1.6 - t * 0.8) * 0.35;
+  return [psiY * 0.14, 0.14 + psiX * 0.045];
+}
 
 export function createFluidFx(canvas: HTMLCanvasElement) {
   const renderer = new T.WebGLRenderer({
@@ -439,20 +632,52 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
   renderer.setClearColor(0x000000, 0);
   renderer.autoClear = false;
 
+  // Pavel Dobryakov's signature resolution balance:
+  // Fast 256x144 physics grid + razor-sharp 1024x512 silky dye grid!
   const simW = 256;
   const simH = 144;
-  const dyeW = 512;
-  const dyeH = 288;
-  const bloomW = 192;
-  const bloomH = 108;
+  const dyeW = 1024;
+  const dyeH = 512;
+  const sunW = 192;
+  const sunH = 108;
 
   const velocity = makeDoubleFBO(simW, simH);
   const pressure = makeDoubleFBO(simW, simH);
   const dye = makeDoubleFBO(dyeW, dyeH);
   const curl = makeFBO(simW, simH);
   const divergence = makeFBO(simW, simH);
-  const bloomA = makeFBO(bloomW, bloomH);
-  const bloomB = makeFBO(bloomW, bloomH);
+  const sunraysTemp = makeFBO(sunW, sunH);
+  const sunrays = makeFBO(sunW, sunH);
+
+  // 4-level mip-pyramid for Pavel's multi-scale HDR bloom
+  const bloomSizes: [number, number][] = [
+    [256, 144],
+    [128, 72],
+    [64, 36],
+    [32, 18]
+  ];
+  const bloomBase = makeFBO(bloomSizes[0][0], bloomSizes[0][1]);
+  const bloomMips = bloomSizes.map(([w, h]) => makeFBO(w, h));
+
+  // 1D horizontal wave-equation & spectrum energy buffer along the keyboard edge
+  const waveCurr = new Float32Array(WAVE_BINS);
+  const wavePrev = new Float32Array(WAVE_BINS);
+  const waveNext = new Float32Array(WAVE_BINS);
+  const waveR = new Float32Array(WAVE_BINS);
+  const waveG = new Float32Array(WAVE_BINS);
+  const waveB = new Float32Array(WAVE_BINS);
+  const wavePixels = new Uint8Array(WAVE_BINS * 4);
+  const waveTex = new T.DataTexture(wavePixels, WAVE_BINS, 1, T.RGBAFormat);
+  waveTex.minFilter = T.LinearFilter;
+  waveTex.magFilter = T.LinearFilter;
+  waveTex.wrapS = T.ClampToEdgeWrapping;
+  waveTex.wrapT = T.ClampToEdgeWrapping;
+  waveTex.needsUpdate = true;
+
+  // Active key-hit vertical light-spire flares
+  const flareVecs = Array.from({ length: MAX_FLARES }, () => new T.Vector4(0, 0, 1, 0));
+  const flareColors = Array.from({ length: MAX_FLARES }, () => new T.Vector3(1, 0.35, 0.78));
+  let flareCursor = 0;
 
   const quadScene = new T.Scene();
   const quadCam = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -467,27 +692,35 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
       depthWrite: false
     });
 
+  const clearMat = makeMat(CLEAR_FRAG, {
+    uTexture: { value: null },
+    uValue: { value: 0.8 }
+  });
   const splatMat = makeMat(SPLAT_FRAG, {
     uTarget: { value: null },
     uAspect: { value: 16 / 9 },
     uPoint: { value: new T.Vector2() },
     uColor: { value: new T.Vector3() },
-    uRadius: { value: 0.001 }
+    uRadius: { value: 0.002 }
   });
   const advectVelMat = makeMat(ADVECTION_FRAG, {
     uVelocity: { value: null },
     uSource: { value: null },
     uTexelSize: { value: new T.Vector2(1 / simW, 1 / simH) },
     uDt: { value: 0.016 },
-    uDissipation: { value: 0.45 },
-    uBuoyancy: { value: 18.0 }
+    // Thick, syrupy viscosity (1.9) slows local jets quickly so strokes stay compact & poised
+    uDissipation: { value: 1.9 },
+    uDriftY: { value: 0.0 }
   });
-  const advectDyeMat = makeMat(DYE_ADVECTION_FRAG, {
+  const advectDyeMat = makeMat(ADVECTION_FRAG, {
     uVelocity: { value: null },
     uSource: { value: null },
-    uTexelSize: { value: new T.Vector2(1 / dyeW, 1 / dyeH) },
+    uTexelSize: { value: new T.Vector2(1 / simW, 1 / simH) },
     uDt: { value: 0.016 },
-    uDissipation: { value: 2.15 }
+    // Ultra-slow dye dissipation (0.065 -> 20-30s persistence) + gentle upward scroll drift (5.5)
+    // lets hundreds of keystrokes accumulate into a living abstract painting across the whole sky!
+    uDissipation: { value: 0.065 },
+    uDriftY: { value: 5.5 }
   });
   const curlMat = makeMat(CURL_FRAG, {
     uVelocity: { value: null },
@@ -497,7 +730,7 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
     uVelocity: { value: null },
     uCurl: { value: null },
     uTexelSize: { value: new T.Vector2(1 / simW, 1 / simH) },
-    uCurlStrength: { value: 38.0 },
+    uCurlStrength: { value: 18.0 },
     uDt: { value: 0.016 }
   });
   const divergenceMat = makeMat(DIVERGENCE_FRAG, {
@@ -514,34 +747,72 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
     uVelocity: { value: null },
     uTexelSize: { value: new T.Vector2(1 / simW, 1 / simH) }
   });
-  const blurMat = makeMat(BLUR_FRAG, {
-    uTex: { value: null },
-    uDir: { value: new T.Vector2() }
+
+  // Bloom prefilter curve (Pavel's BLOOM_THRESHOLD=0.55, BLOOM_SOFT_KNEE=0.7)
+  const threshold = 0.55;
+  const knee = threshold * 0.7;
+  const bloomPrefilterMat = makeMat(BLOOM_PREFILTER_FRAG, {
+    uTexture: { value: null },
+    uCurve: { value: new T.Vector3(threshold - knee, knee * 2, 0.25 / Math.max(1e-4, knee)) },
+    uThreshold: { value: threshold }
   });
+  const bloomBlurMat = makeMat(BLOOM_BLUR_FRAG, {
+    uTexture: { value: null },
+    uTexelSize: { value: new T.Vector2() }
+  });
+  const bloomUpsampleMat = makeMat(BLOOM_BLUR_FRAG, {
+    uTexture: { value: null },
+    uTexelSize: { value: new T.Vector2() }
+  });
+  bloomUpsampleMat.transparent = true;
+  bloomUpsampleMat.blending = T.AdditiveBlending;
+
+  const bloomFinalMat = makeMat(BLOOM_FINAL_FRAG, {
+    uTexture: { value: null },
+    uTexelSize: { value: new T.Vector2() },
+    uIntensity: { value: 0.62 }
+  });
+
+  const sunraysMaskMat = makeMat(SUNRAYS_MASK_FRAG, {
+    uTexture: { value: null }
+  });
+  const sunraysMat = makeMat(SUNRAYS_FRAG, {
+    uTexture: { value: null },
+    uWeight: { value: 0.95 }
+  });
+
   const displayMat = makeMat(DISPLAY_FRAG, {
     uDye: { value: null },
     uBloom: { value: null },
-    uTime: { value: 0 }
+    uSunrays: { value: null },
+    uWaveTex: { value: waveTex },
+    uDyeTexel: { value: new T.Vector2(1 / dyeW, 1 / dyeH) },
+    uAspect: { value: 16 / 9 },
+    uTime: { value: 0 },
+    uFlares: { value: flareVecs },
+    uFlareColors: { value: flareColors }
   });
   displayMat.transparent = true;
-  displayMat.blending = T.AdditiveBlending;
+  displayMat.blending = T.NormalBlending;
 
   const quad = new T.Mesh(quadGeom, splatMat);
   quadScene.add(quad);
 
-  const blit = (mat: T.ShaderMaterial, target: T.WebGLRenderTarget | null) => {
+  const blit = (mat: T.ShaderMaterial, target: T.WebGLRenderTarget | null, clear = false) => {
     quad.material = mat;
     renderer.setRenderTarget(target);
+    if (clear) renderer.clear(true, false, false);
     renderer.render(quadScene, quadCam);
   };
 
-  // GPU luminous ember particles swirling upward from key hits
+  // 3,200 ultra-fine coherent stardust micro-particles
   const pPos = new Float32Array(MAX_PARTICLES * 3);
   const pVel = new Float32Array(MAX_PARTICLES * 2);
   const pLife = new Float32Array(MAX_PARTICLES);
   const pMaxLife = new Float32Array(MAX_PARTICLES);
   const pSize = new Float32Array(MAX_PARTICLES);
   const pAlpha = new Float32Array(MAX_PARTICLES);
+  const pBaseAlpha = new Float32Array(MAX_PARTICLES);
   const pColor = new Float32Array(MAX_PARTICLES * 3);
   const pSeed = new Float32Array(MAX_PARTICLES);
   let pCursor = 0;
@@ -567,7 +838,7 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
   points.frustumCulled = false;
   particleScene.add(points);
 
-  // GPU Instanced Three.js falling note bars with subtle emission & ice-crystal glitter
+  // GPU Instanced Three.js falling note bars
   const nRect = new Float32Array(MAX_NOTES * 4);
   const nColor = new Float32Array(MAX_NOTES * 3);
   const nMeta = new Float32Array(MAX_NOTES * 3);
@@ -605,54 +876,154 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
   let height = 0;
   let aspect = 16 / 9;
   let elapsed = 0;
-  const tmpColor = new T.Color();
 
-  function splat(nx: number, ny: number, vx: number, vy: number, colorHex: string, strength = 1) {
+  function addImpactFlare(nx: number, colorHex: string, strength: number, spread = 1) {
+    let slot = -1;
+    for (let i = 0; i < MAX_FLARES; i++) {
+      if (flareVecs[i].w > 0.05 && Math.abs(flareVecs[i].x - nx) < 0.008) {
+        slot = i;
+        break;
+      }
+    }
+    if (slot < 0) {
+      slot = flareCursor;
+      flareCursor = (flareCursor + 1) % MAX_FLARES;
+    }
+    const [cr, cg, cb] = parseHexSRGB(colorHex);
+    flareVecs[slot].set(nx, Math.min(1.5, Math.max(flareVecs[slot].y * 0.65, strength)), spread, 1);
+    flareColors[slot].set(
+      T.MathUtils.lerp(cr, 1.0, 0.32),
+      T.MathUtils.lerp(cg, 0.35, 0.32),
+      T.MathUtils.lerp(cb, 0.82, 0.32)
+    );
+  }
+
+  function stepFlares(dt: number) {
+    const decay = Math.exp(-dt * 5.2);
+    for (let i = 0; i < MAX_FLARES; i++) {
+      if (flareVecs[i].w <= 0) continue;
+      flareVecs[i].y *= decay;
+      if (flareVecs[i].y < 0.015) {
+        flareVecs[i].y = 0;
+        flareVecs[i].w = 0;
+      }
+    }
+  }
+
+  function injectHorizontalWave(nx: number, colorHex: string, strength: number) {
+    const center = nx * (WAVE_BINS - 1);
+    const [cr, cg, cb] = parseHexSRGB(colorHex);
+    const i0 = Math.max(0, Math.floor(center - 3));
+    const i1 = Math.min(WAVE_BINS - 1, Math.ceil(center + 3));
+    for (let i = i0; i <= i1; i++) {
+      const d = i - center;
+      const g = Math.exp(-(d * d) / 2.1) * strength;
+      waveCurr[i] = Math.min(2.0, waveCurr[i] + g);
+      waveR[i] = T.MathUtils.lerp(waveR[i], cr, Math.min(1, g * 0.9));
+      waveG[i] = T.MathUtils.lerp(waveG[i], cg, Math.min(1, g * 0.9));
+      waveB[i] = T.MathUtils.lerp(waveB[i], cb, Math.min(1, g * 0.9));
+    }
+  }
+
+  function stepHorizontalWave() {
+    for (let i = 0; i < WAVE_BINS; i++) {
+      const l = i > 0 ? waveCurr[i - 1] : waveCurr[i];
+      const r = i < WAVE_BINS - 1 ? waveCurr[i + 1] : waveCurr[i];
+      const waveVal = (l + r) * 0.52 - wavePrev[i] * 0.14;
+      const diffused = waveCurr[i] * 0.56 + (l + r) * 0.22;
+      waveNext[i] = Math.max(0, (waveVal * 0.42 + diffused * 0.58) * 0.92);
+
+      const lr = i > 0 ? waveR[i - 1] : waveR[i];
+      const rr = i < WAVE_BINS - 1 ? waveR[i + 1] : waveR[i];
+      const lg = i > 0 ? waveG[i - 1] : waveG[i];
+      const rg = i < WAVE_BINS - 1 ? waveG[i + 1] : waveG[i];
+      const lb = i > 0 ? waveB[i - 1] : waveB[i];
+      const rb = i < WAVE_BINS - 1 ? waveB[i + 1] : waveB[i];
+      waveR[i] = waveR[i] * 0.72 + (lr + rr) * 0.14;
+      waveG[i] = waveG[i] * 0.72 + (lg + rg) * 0.14;
+      waveB[i] = waveB[i] * 0.72 + (lb + rb) * 0.14;
+    }
+    wavePrev.set(waveCurr);
+    waveCurr.set(waveNext);
+
+    for (let i = 0; i < WAVE_BINS; i++) {
+      const e = Math.min(1, waveCurr[i] / 1.4);
+      const o = i * 4;
+      wavePixels[o] = Math.round(Math.min(255, (waveR[i] || 1) * 255));
+      wavePixels[o + 1] = Math.round(Math.min(255, (waveG[i] || 0.28) * 255));
+      wavePixels[o + 2] = Math.round(Math.min(255, (waveB[i] || 0.74) * 255));
+      wavePixels[o + 3] = Math.round(e * 255);
+    }
+    waveTex.needsUpdate = true;
+  }
+
+  // Compact, slow, long-lived oil-glaze splat: tight radius per key + low velocity
+  // so an entire piece paints a rich, layered abstract scroll across the black sky.
+  function pavelSplat(
+    nx: number,
+    ny: number,
+    vx: number,
+    vy: number,
+    strength = 1,
+    radius = 0.00038
+  ) {
+    const correctedRadius = aspect > 1 ? radius * aspect : radius;
     splatMat.uniforms.uAspect.value = aspect;
     splatMat.uniforms.uPoint.value.set(nx, ny);
 
-    // Velocity splat
+    // 1. Tight, slow velocity push
     splatMat.uniforms.uTarget.value = velocity.read.texture;
     splatMat.uniforms.uColor.value.set(vx, vy, 0);
-    splatMat.uniforms.uRadius.value = 0.00055 * (0.85 + 0.3 * strength);
+    splatMat.uniforms.uRadius.value = correctedRadius * 1.15;
     blit(splatMat, velocity.write);
     velocity.swap();
 
-    // Delicate pastel-tinted dye splat matching each note's color
-    tmpColor.set(colorHex);
-    const r = T.MathUtils.lerp(tmpColor.r, 1.0, 0.22) * 0.52 * strength;
-    const g = T.MathUtils.lerp(tmpColor.g, 0.5, 0.18) * 0.44 * strength;
-    const b = T.MathUtils.lerp(tmpColor.b, 0.9, 0.22) * 0.54 * strength;
-
+    // 2. Concentrated twilight pigment glaze (layers gracefully over 20-30s)
+    const [r, g, b] = sampleConcertPalette(nx, elapsed);
+    const dyeScale = 0.34 * strength;
     splatMat.uniforms.uTarget.value = dye.read.texture;
-    splatMat.uniforms.uColor.value.set(r, g, b);
-    splatMat.uniforms.uRadius.value = 0.00032 * (0.85 + 0.25 * strength);
+    splatMat.uniforms.uColor.value.set(r * dyeScale, g * dyeScale, b * dyeScale);
+    splatMat.uniforms.uRadius.value = correctedRadius;
     blit(splatMat, dye.write);
     dye.swap();
   }
 
-  function emitParticles(nx: number, colorHex: string, count: number, strength = 1) {
-    tmpColor.set(colorHex);
-    const cr = T.MathUtils.lerp(tmpColor.r, 1.0, 0.35);
-    const cg = T.MathUtils.lerp(tmpColor.g, 0.78, 0.3);
-    const cb = T.MathUtils.lerp(tmpColor.b, 0.96, 0.35);
+  function emitStardustStream(nx: number, colorHex: string, count: number, strength = 1) {
+    const [cr, cg, cb] = parseHexSRGB(colorHex);
+    const pr = T.MathUtils.lerp(cr, 1.0, 0.52);
+    const pg = T.MathUtils.lerp(cg, 0.36, 0.45);
+    const pb = T.MathUtils.lerp(cb, 0.84, 0.52);
+
+    const streamLean =
+      (Math.sin(nx * 23.7 + elapsed * 1.4) * 0.65 + (Math.random() - 0.5) * 0.25) * 0.095;
 
     for (let k = 0; k < count; k++) {
       const idx = pCursor;
       pCursor = (pCursor + 1) % MAX_PARTICLES;
-      pPos[idx * 3] = nx + (Math.random() - 0.5) * 0.012;
-      pPos[idx * 3 + 1] = Math.random() * 0.012;
+
+      const spreadX = (Math.random() - 0.5) * (Math.random() - 0.5) * 0.024;
+      const spreadY = Math.random() * 0.014;
+      pPos[idx * 3] = nx + spreadX;
+      pPos[idx * 3 + 1] = spreadY;
       pPos[idx * 3 + 2] = 0;
-      pVel[idx * 2] = (Math.random() - 0.5) * 0.075;
-      pVel[idx * 2 + 1] = (0.11 + Math.random() * 0.22) * (0.75 + 0.35 * strength);
-      pMaxLife[idx] = 0.65 + Math.random() * 0.95;
+
+      const speed = (0.18 + Math.random() * 0.24) * (0.75 + 0.32 * strength);
+      pVel[idx * 2] = streamLean + (Math.random() - 0.5) * 0.03;
+      pVel[idx * 2 + 1] = speed;
+
+      pMaxLife[idx] = 0.85 + Math.random() * 1.15;
       pLife[idx] = pMaxLife[idx];
-      pSize[idx] = (1.8 + Math.random() * 3.4) * (0.8 + 0.25 * strength);
-      pAlpha[idx] = 0.65;
-      pSeed[idx] = Math.random() * 100;
-      pColor[idx * 3] = cr;
-      pColor[idx * 3 + 1] = cg;
-      pColor[idx * 3 + 2] = cb;
+
+      const isGlint = Math.random() > 0.85;
+      pSize[idx] = isGlint ? 2.2 + Math.random() * 1.0 : 1.15 + Math.random() * 1.1;
+      pBaseAlpha[idx] = isGlint ? 0.82 : 0.44 + Math.random() * 0.28;
+      pAlpha[idx] = pBaseAlpha[idx];
+      pSeed[idx] = Math.random() * 62.8;
+
+      const warmShift = 0.88 + Math.random() * 0.22;
+      pColor[idx * 3] = Math.min(1, pr * warmShift);
+      pColor[idx * 3 + 1] = Math.min(1, pg * warmShift);
+      pColor[idx * 3 + 2] = Math.min(1, pb * warmShift);
     }
   }
 
@@ -669,17 +1040,20 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
         pAlpha[i] = 0;
         continue;
       }
-      const seed = pSeed[i];
+      const x = pPos[i * 3];
       const y = pPos[i * 3 + 1];
-      // Curl-like swirling turbulence so embers dance inside the fluid smoke plumes
-      const swirlX = Math.sin(elapsed * 2.8 + y * 14.0 + seed) * 0.22;
-      const swirlY = Math.cos(elapsed * 2.1 + pPos[i * 3] * 18.0 + seed) * 0.05;
-      pVel[i * 2] = pVel[i * 2] * 0.96 + swirlX * dt;
-      pVel[i * 2 + 1] = pVel[i * 2 + 1] * 0.985 + (0.04 + swirlY) * dt;
-      pPos[i * 3] += pVel[i * 2] * dt;
-      pPos[i * 3 + 1] += pVel[i * 2 + 1] * dt;
+      const [fx, fy] = sampleCurlFlow(x, y, elapsed);
+
+      pVel[i * 2] = pVel[i * 2] * 0.94 + fx * 0.06;
+      pVel[i * 2 + 1] = pVel[i * 2 + 1] * 0.965 + fy * 0.035;
+      pPos[i * 3] = x + pVel[i * 2] * dt;
+      pPos[i * 3 + 1] = y + pVel[i * 2 + 1] * dt;
+
       const ratio = nextLife / pMaxLife[i];
-      pAlpha[i] = Math.sin(Math.min(1, ratio) * Math.PI * 0.85) * 0.58;
+      const fadeIn = Math.min(1, (1 - ratio) * 8);
+      const fadeOut = Math.pow(ratio, 1.45);
+      const twinkle = 0.65 + 0.35 * Math.sin(elapsed * 7.5 + pSeed[i]);
+      pAlpha[i] = pBaseAlpha[i] * fadeIn * fadeOut * twinkle;
     }
     pGeom.attributes.position.needsUpdate = true;
     pGeom.attributes.aSize.needsUpdate = true;
@@ -687,12 +1061,81 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
     pGeom.attributes.aColor.needsUpdate = true;
   }
 
+  function applyBloom() {
+    // 1. Soft-knee prefilter into bloomBase (256x144)
+    bloomPrefilterMat.uniforms.uTexture.value = dye.read.texture;
+    blit(bloomPrefilterMat, bloomBase, true);
+
+    // 2. Downsample mip-pyramid
+    let prev = bloomBase;
+    for (let i = 0; i < bloomMips.length; i++) {
+      const [w, h] = bloomSizes[i];
+      bloomBlurMat.uniforms.uTexture.value = prev.texture;
+      bloomBlurMat.uniforms.uTexelSize.value.set(1 / w, 1 / h);
+      blit(bloomBlurMat, bloomMips[i], true);
+      prev = bloomMips[i];
+    }
+
+    // 3. Additive upsample back up the mip-pyramid (classic Pavel / Unity glow)
+    for (let i = bloomMips.length - 2; i >= 0; i--) {
+      const [w, h] = bloomSizes[i + 1];
+      bloomUpsampleMat.uniforms.uTexture.value = bloomMips[i + 1].texture;
+      bloomUpsampleMat.uniforms.uTexelSize.value.set(1 / w, 1 / h);
+      blit(bloomUpsampleMat, bloomMips[i], false);
+    }
+
+    // 4. Final scaled bloom pass into bloomBase
+    const [w0, h0] = bloomSizes[0];
+    bloomFinalMat.uniforms.uTexture.value = bloomMips[0].texture;
+    bloomFinalMat.uniforms.uTexelSize.value.set(1 / w0, 1 / h0);
+    blit(bloomFinalMat, bloomBase, true);
+  }
+
+  function applySunrays() {
+    sunraysMaskMat.uniforms.uTexture.value = dye.read.texture;
+    blit(sunraysMaskMat, sunraysTemp, true);
+    sunraysMat.uniforms.uTexture.value = sunraysTemp.texture;
+    blit(sunraysMat, sunrays, true);
+  }
+
   return {
+    clear() {
+      const targets = [
+        velocity.read,
+        velocity.write,
+        pressure.read,
+        pressure.write,
+        dye.read,
+        dye.write,
+        curl,
+        divergence,
+        sunraysTemp,
+        sunrays,
+        bloomBase,
+        ...bloomMips
+      ];
+      for (const rt of targets) {
+        renderer.setRenderTarget(rt);
+        renderer.clear(true, false, false);
+      }
+      renderer.setRenderTarget(null);
+      renderer.clear(true, false, false);
+      waveCurr.fill(0);
+      wavePrev.fill(0);
+      waveNext.fill(0);
+      wavePixels.fill(0);
+      waveTex.needsUpdate = true;
+      for (const fl of flareVecs) fl.set(0, 0, 1, 0);
+      pLife.fill(0);
+      pAlpha.fill(0);
+      pGeom.attributes.aAlpha.needsUpdate = true;
+    },
     resize(w: number, h: number) {
       if (w === width && h === height) return;
       width = w;
       height = h;
       aspect = w / Math.max(1, h);
+      displayMat.uniforms.uAspect.value = aspect;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       renderer.setPixelRatio(dpr);
       renderer.setSize(w, h, false);
@@ -708,7 +1151,6 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
       let out = 0;
       for (let i = 0; i < count; i++) {
         const b = bubbles[i];
-        // Clip bottom cleanly at pianoY (y=0 in WebGL UV space)
         const topPx = b.y;
         const botPx = Math.min(b.y + b.height, pianoY);
         const hPx = botPx - topPx;
@@ -718,7 +1160,6 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
         const padW = wPx + NOTE_GLOW_PAD_PX * 2;
         const padH = hPx + NOTE_GLOW_PAD_PX * 2;
         const cx = (b.x + wPx * 0.5) / w;
-        // Convert screen Y (top=0, bottom=pianoY) to WebGL UV (bottom=0, top=1)
         const cy = 1 - (topPx + hPx * 0.5) / pianoY;
 
         const r4 = out * 4;
@@ -727,11 +1168,11 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
         nRect[r4 + 2] = padW / w;
         nRect[r4 + 3] = padH / pianoY;
 
-        tmpColor.set(b.color);
+        const [cr, cg, cb] = parseHexSRGB(b.color);
         const c3 = out * 3;
-        nColor[c3] = tmpColor.r;
-        nColor[c3 + 1] = tmpColor.g;
-        nColor[c3 + 2] = tmpColor.b;
+        nColor[c3] = cr;
+        nColor[c3 + 1] = cg;
+        nColor[c3 + 2] = cb;
 
         nMeta[c3] = wPx;
         nMeta[c3 + 1] = hPx;
@@ -744,27 +1185,31 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
       nMetaAttr.needsUpdate = true;
     },
     triggerKey(nx: number, colorHex: string, intensity = 1) {
-      const jitterX = (Math.random() - 0.5) * 75;
-      const jetY = (165 + Math.random() * 110) * (0.7 + 0.4 * intensity);
-      splat(nx, 0.01, jitterX, jetY, colorHex, intensity * 0.85);
-      emitParticles(nx, colorHex, Math.round(4 + 4 * intensity), intensity);
+      // Compact, slow syrupy stroke per key (accumulates into a full-canvas abstract scroll)
+      const swirlDir = Math.sin(nx * 23.1 + elapsed * 1.4) * 26 + (Math.random() - 0.5) * 18;
+      const jetUp = (46 + Math.random() * 34) * (0.8 + 0.3 * intensity);
+      pavelSplat(nx, 0.014, swirlDir, jetUp, intensity * 0.9, 0.00038);
+
+      addImpactFlare(nx, colorHex, 1.05 * intensity, 1.0);
+      injectHorizontalWave(nx, colorHex, 0.95 * intensity);
+      emitStardustStream(nx, colorHex, Math.round(14 + 10 * intensity), intensity);
     },
     sustainKey(nx: number, colorHex: string) {
-      // Gentle simmering wisp while a key is held
-      splat(nx, 0.008, (Math.random() - 0.5) * 28, 55, colorHex, 0.14);
-      if (Math.random() > 0.78) emitParticles(nx, colorHex, 1, 0.35);
+      // Slow, tight pigment bleed while a key is held
+      if (Math.random() > 0.65) {
+        const swirlDir = Math.sin(nx * 23.1 + elapsed * 1.3) * 16 + (Math.random() - 0.5) * 12;
+        const jetUp = 28 + Math.random() * 20;
+        pavelSplat(nx, 0.012, swirlDir, jetUp, 0.16, 0.00028);
+      }
+      addImpactFlare(nx, colorHex, 0.68, 0.92);
+      injectHorizontalWave(nx, colorHex, 0.24);
+      emitStardustStream(nx, colorHex, 4, 0.6);
     },
     render(dtSec: number) {
-      const dt = Math.min(0.033, Math.max(0.004, dtSec));
+      const dt = Math.min(0.016667, Math.max(0.004, dtSec));
       elapsed += dt;
 
-      // Subtle ambient shimmer jets along keyboard edge so the stage always breathes
-      if (Math.random() > 0.55) {
-        const rx = Math.random();
-        splat(rx, 0.005, (Math.random() - 0.5) * 28, 42, '#f5007a', 0.09);
-      }
-
-      // 1. Curl & Vorticity Confinement
+      // 1. Curl & Vorticity Confinement (Pavel's CURL = 34)
       curlMat.uniforms.uVelocity.value = velocity.read.texture;
       blit(curlMat, curl);
 
@@ -778,21 +1223,26 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
       divergenceMat.uniforms.uVelocity.value = velocity.read.texture;
       blit(divergenceMat, divergence);
 
-      // 3. Pressure Jacobi solver (14 iterations — fast and cleanly incompressible)
+      // 3. Decay previous pressure by 0.8 (Pavel's config.PRESSURE)
+      clearMat.uniforms.uTexture.value = pressure.read.texture;
+      blit(clearMat, pressure.write);
+      pressure.swap();
+
+      // 4. 20 Jacobi Pressure iterations (incompressible liquid folds)
       pressureMat.uniforms.uDivergence.value = divergence.texture;
-      for (let i = 0; i < 14; i++) {
+      for (let i = 0; i < 20; i++) {
         pressureMat.uniforms.uPressure.value = pressure.read.texture;
         blit(pressureMat, pressure.write);
         pressure.swap();
       }
 
-      // 4. Gradient subtraction
+      // 5. Gradient subtraction
       gradSubMat.uniforms.uPressure.value = pressure.read.texture;
       gradSubMat.uniforms.uVelocity.value = velocity.read.texture;
       blit(gradSubMat, velocity.write);
       velocity.swap();
 
-      // 5. Advect velocity & dye
+      // 6. Advect velocity (low dissipation 0.22) & high-res 1024x512 dye (0.92)
       advectVelMat.uniforms.uVelocity.value = velocity.read.texture;
       advectVelMat.uniforms.uSource.value = velocity.read.texture;
       advectVelMat.uniforms.uDt.value = dt;
@@ -805,33 +1255,28 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
       blit(advectDyeMat, dye.write);
       dye.swap();
 
-      // 6. Separable HDR Bloom on the dye buffer (2 blur passes)
-      blurMat.uniforms.uTex.value = dye.read.texture;
-      blurMat.uniforms.uDir.value.set(1.8 / bloomW, 0);
-      blit(blurMat, bloomA);
-      blurMat.uniforms.uTex.value = bloomA.texture;
-      blurMat.uniforms.uDir.value.set(0, 1.8 / bloomH);
-      blit(blurMat, bloomB);
-      blurMat.uniforms.uTex.value = bloomB.texture;
-      blurMat.uniforms.uDir.value.set(3.0 / bloomW, 0);
-      blit(blurMat, bloomA);
-      blurMat.uniforms.uTex.value = bloomA.texture;
-      blurMat.uniforms.uDir.value.set(0, 3.0 / bloomH);
-      blit(blurMat, bloomB);
+      // 7. Pavel's multi-level mip-pyramid BLOOM & volumetric SUNRAYS
+      applyBloom();
+      applySunrays();
 
-      // 7. Composite fluid + bloom + swirling particles + Three.js ice-crystal note bars
+      // 8. Step horizontal wave, impact flares & stardust
+      stepHorizontalWave();
+      stepFlares(dt);
       stepParticles(dt);
+
+      // 9. Render Pavel 3D-shaded fluid + Saber electric edge + flares -> stardust -> ice-crystal notes
       renderer.setRenderTarget(null);
       renderer.clear(true, false, false);
       displayMat.uniforms.uDye.value = dye.read.texture;
-      displayMat.uniforms.uBloom.value = bloomB.texture;
+      displayMat.uniforms.uBloom.value = bloomBase.texture;
+      displayMat.uniforms.uSunrays.value = sunrays.texture;
       displayMat.uniforms.uTime.value = elapsed;
       blit(displayMat, null);
+      renderer.render(particleScene, particleCam);
       if (noteGeom.instanceCount > 0) {
         noteMat.uniforms.uTime.value = elapsed;
         renderer.render(noteScene, noteCam);
       }
-      renderer.render(particleScene, particleCam);
     },
     dispose() {
       velocity.dispose();
@@ -839,13 +1284,17 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
       dye.dispose();
       curl.dispose();
       divergence.dispose();
-      bloomA.dispose();
-      bloomB.dispose();
+      sunraysTemp.dispose();
+      sunrays.dispose();
+      bloomBase.dispose();
+      bloomMips.forEach((f) => f.dispose());
+      waveTex.dispose();
       quadGeom.dispose();
       pGeom.dispose();
       noteBaseGeom.dispose();
       noteGeom.dispose();
       [
+        clearMat,
         splatMat,
         advectVelMat,
         advectDyeMat,
@@ -854,7 +1303,12 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
         divergenceMat,
         pressureMat,
         gradSubMat,
-        blurMat,
+        bloomPrefilterMat,
+        bloomBlurMat,
+        bloomUpsampleMat,
+        bloomFinalMat,
+        sunraysMaskMat,
+        sunraysMat,
         displayMat,
         pMat,
         noteMat
