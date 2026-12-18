@@ -150,6 +150,10 @@ export class ToneAudioService {
     }
   }
 
+  get samplesReady(): boolean {
+    return this.sampler?.loaded ?? false;
+  }
+
   async startAudioContext(): Promise<void> {
     await this.ensureAudioContextStarted();
   }

@@ -19,6 +19,15 @@
       @contextmenu.prevent
     />
 
+    <PianistHands
+      :keys="keyboardRects"
+      :mobile="isMobile"
+      ref="hands"
+      :notes="midiNotes"
+      :time="playbackTime"
+      :playing="isPlaying"
+    />
+
     <!-- Control Panel Component -->
     <ControlPanel
       :is-playing="isPlaying"
@@ -126,6 +135,7 @@
 import { ref, onMounted, onUnmounted, computed } from 'vue';
 import { PianoEngine, toneAudio } from '@/services/pianoEngine';
 import { sheets, getSheetNames, reloadSheets, getAllSheets, loadSheetByKey } from '@/data/sheets';
+import PianistHands from './PianistHands.vue';
 import ControlPanel from './ControlPanel.vue';
 import ProgressBar from './ProgressBar.vue';
 import RotatePrompt from './RotatePrompt.vue';
@@ -169,6 +179,7 @@ const PIANO_KEYDOWN_COLOR_BOT = '#C2185B';
 const WAVE_COLOR = '#F50057'; // Wave border color (Cyan)
 const NOTE_DURATION_MULTIPLIER = 1.67; // Multiplier for note sustain duration (1.67 = 67% longer)
 
+const hands = ref<InstanceType<typeof PianistHands>>();
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const selectedSheetKey = ref<string>('unravel___animenz');
 const songHistory = ref<string[]>([]); // Stack to track previously played songs
@@ -374,7 +385,9 @@ const calcTotalDuration = () => {
   totalDuration.value = lastNote.TimeMs + lastNote.DurationMs;
 };
 
+let pendingPlay: symbol | null = null;
 const reset = async () => {
+  pendingPlay = null;
   isPlaying.value = false;
   playbackTime.value = 0;
   lastFrameTime = 0;
@@ -428,7 +441,7 @@ const initSheet = async () => {
 };
 
 const togglePlayPause = () => {
-  if (isPlaying.value) {
+  if (isPlaying.value || pendingPlay) {
     pause();
   } else {
     play();
@@ -436,13 +449,22 @@ const togglePlayPause = () => {
 };
 
 const play = async () => {
-  // CRITICAL: Start and WAIT for audio context on user interaction
+  const request = (pendingPlay = Symbol());
   try {
     await toneAudio.startAudioContext();
-    console.log('Audio context fully started, state:', Tone.context.state);
+    if (!toneAudio.samplesReady) {
+      debugText.value = 'LOADING PIANO…';
+      await Tone.loaded();
+    }
+    if (pendingPlay !== request) return;
+    if (!toneAudio.samplesReady) throw new Error('Piano samples unavailable');
   } catch (err) {
-    console.error('Failed to start audio context:', err);
-    return; // Don't start playback if audio failed
+    if (pendingPlay !== request) return;
+    debugText.value = 'PIANO UNAVAILABLE · RELOAD TO RETRY';
+    console.error('Failed to start piano:', err);
+    return;
+  } finally {
+    if (pendingPlay === request) pendingPlay = null;
   }
 
   if (playbackTime.value >= totalDuration.value) {
@@ -454,6 +476,7 @@ const play = async () => {
 };
 
 const pause = () => {
+  pendingPlay = null;
   debugText.value = 'PAUSED';
   isPlaying.value = false;
 };
@@ -922,7 +945,7 @@ const update = () => {
   // Check for bubble collisions and trigger effects
   const pianoYVal = canvasHeight.value * 0.73;
   bubbles.forEach((bubble) => {
-    if (noteVisualization.checkBubbleCollision(bubble, pianoYVal)) {
+    if (isPlaying.value && noteVisualization.checkBubbleCollision(bubble, pianoYVal)) {
       const color = bubble.color;
       const x = bubble.x + bubble.width / 2;
 
@@ -1001,13 +1024,16 @@ const update = () => {
   // Cache current keys as a Set for faster lookup
   const currentKeysSet = new Set(engine.getCurrentKeys());
 
-  keyboardRects.value.forEach((r) => {
-    if (!r.isBlack) drawKey(r, currentKeysSet);
-  });
-
-  keyboardRects.value.forEach((r) => {
-    if (r.isBlack) drawKey(r, currentKeysSet);
-  });
+  if (
+    !hands.value?.draw(playbackTime.value, canvasWidth.value, canvasHeight.value, currentKeysSet)
+  ) {
+    keyboardRects.value.forEach((r) => {
+      if (!r.isBlack) drawKey(r, currentKeysSet);
+    });
+    keyboardRects.value.forEach((r) => {
+      if (r.isBlack) drawKey(r, currentKeysSet);
+    });
+  }
 
   animationFrameId = requestAnimationFrame(update);
 };
@@ -1044,7 +1070,7 @@ const onResize = () => {
 
 const handleVisibilityChange = () => {
   // Pause playback when tab/window loses focus
-  if (document.hidden && isPlaying.value) {
+  if (document.hidden && (isPlaying.value || pendingPlay)) {
     pause();
   }
 };
@@ -1134,6 +1160,7 @@ const handleOutsideClick = (e: MouseEvent) => {
 };
 
 onUnmounted(() => {
+  pendingPlay = null;
   if (animationFrameId) {
     cancelAnimationFrame(animationFrameId);
   }
