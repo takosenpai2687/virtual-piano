@@ -8,9 +8,9 @@ Play a full **88-key 3D concert piano** in your browser or load any MIDI file to
 
 [Play Online](https://tako-piano.netlify.app/)
 
-![Unravel on the 88-key 3D piano with viscous twilight fluid swirls, crackling electric-arc keyboard edge, stardust flares, and ice-crystal glittering note bars.](screenshots/unravel-right-octave.jpg)
+![Gurenge on the 88-key 3D piano with two-hand chords, viscous twilight fluid swirls, crackling electric-arc keyboard edge, and ice-crystal glittering note bars.](screenshots/gurenge-chord.jpg)
 
-**Unravel · Animenz arrangement · 2:11** — Full 88-key PBR concert piano with procedural two-hand fingering, driving viscous twilight fluid swirls, crackling edge arcs, and ice-crystal note bars directly from each key strike.
+**Gurenge (紅蓮華) · 3:00** — Full 88-key PBR concert piano with procedural two-hand chord voicing, driving viscous twilight fluid swirls, crackling edge arcs, and ice-crystal note bars directly from each key strike.
 
 ## Features
 
@@ -55,7 +55,7 @@ $$
 
 where $\delta_f$ is the horizontal finger-pad offset error (in white-key widths), $\Delta x = |x_t - x_{t-1}|$ is wrist travel over interval $\Delta t$ (ms), and $w_{\text{edge}}(f)$ discourages awkward isolated thumb/pinky black-key landings while still allowing wide-interval anchors.
 
-The melodic transition term $J_{\text{trans}}$ encodes piano pedagogy over connected phrases with $\Delta t < 450\text{ ms}$ and urgency $u = \operatorname{clamp}(1 - \Delta t / 450)$:
+The melodic transition term $J_{\text{trans}}$ encodes piano pedagogy over connected phrases with $\Delta t < 450\text{ ms}$ and urgency $u = \mathrm{clamp}(1 - \Delta t / 450)$:
 
 - Penalizes repeating the **same finger on different adjacent pitches** ($+3.2u$ stepwise, $+2.4u$ mid-span).
 - Enforces **monotonic finger order** while permitting **thumb-under** ($f_t = 1$ ascending) and **cross-over-thumb** ($f_{t-1} = 1$ descending), heavily penalizing non-thumb crossings ($+2.8u$).
@@ -158,12 +158,12 @@ $$
 J_{\text{pose}}(h, p) = \sum_{f \in \mathcal{D}} \Big( 8 \delta_f^2 + 24 \max(0, \delta_f - 0.48)^2 + w_{\text{edge}}(f) \Big) + 0.22 \Delta x + \left(\frac{\Delta x}{1.8 + 0.013 \Delta t}\right)^2 + J_{\text{trans}}
 $$
 
-其中 $\delta_f$ 为指腹横向偏差（单位：白键宽），$\Delta x = |x_t - x_{t-1}|$ 为间隔 $\Delta t$（ms）内的手腕位移，$w_{\text{edge}}(f)$ 约束孤立黑键落指，同时允许大跨度分解音程以 1 指锚定。
+其中 $\delta_f$ 为指腹横向偏差（单位：白键宽）， $\Delta x = |x_t - x_{t-1}|$ 为间隔 $\Delta t$ （ms）内的手腕位移， $w_{\text{edge}}(f)$ 约束孤立黑键落指，同时允许大跨度分解音程以 1 指锚定。
 
-在连贯乐句中，当间隔 $\Delta t < 450\text{ ms}$、紧迫度 $u = \operatorname{clamp}(1 - \Delta t / 450)$ 时，旋律转移代价 $J_{\text{trans}}$ 遵循专业钢琴演奏法：
+在连贯乐句中，当间隔 $\Delta t < 450\text{ ms}$ 、紧迫度 $u = \mathrm{clamp}(1 - \Delta t / 450)$ 时，旋律转移代价 $J_{\text{trans}}$ 遵循专业钢琴演奏法：
 
-- 严厉惩罚**不同相邻音高连续复用同一手指**（级进 $+3.2u$，中跨度 $+2.4u$）。
-- 鼓励**顺指单调指序**，允许上行**拇指穿指**与下行**跨过拇指**，严厉惩罚非拇指交叉（$+2.8u$）。
+- 严厉惩罚**不同相邻音高连续复用同一手指**（级进 $+3.2u$ ，中跨度 $+2.4u$ ）。
+- 鼓励**顺指单调指序**，允许上行**拇指穿指**与下行**跨过拇指**，严厉惩罚非拇指交叉（ $+2.8u$ ）。
 
 ### 2. 跨乐句去重束搜索与网格级触键验证
 
@@ -179,13 +179,13 @@ $$
 
 本地运行 `node scripts/check-hands.mjs` 可复现以下全部指标：
 
-| 评测维度（17 首内置曲目，共 52,648 个音符）            | 实测结果                                 |
-| ------------------------------------------------------ | ---------------------------------------- |
-| 不同键位击键指号分配覆盖率                             | **52,572 / 52,572（100%）**              |
-| 3D 变形网格双手间距与无穿模校验                        | **1,367 / 1,367（100%）**                |
-| 抽样黑键指腹三维触键容差命中率                         | **909 / 930（97.7%）**                   |
-| 快速旋律“异音同指”比例（$\Delta t \le 400\text{ ms}$） | **1.3%**（优化前 20.2%，**下降 93.6%**） |
-| 单曲平均全量指法规划耗时                               | **~236 ms**                              |
+| 评测维度（17 首内置曲目，共 52,648 个音符）              | 实测结果                                 |
+| -------------------------------------------------------- | ---------------------------------------- |
+| 不同键位击键指号分配覆盖率                               | **52,572 / 52,572（100%）**              |
+| 3D 变形网格双手间距与无穿模校验                          | **1,367 / 1,367（100%）**                |
+| 抽样黑键指腹三维触键容差命中率                           | **909 / 930（97.7%）**                   |
+| 快速旋律“异音同指”比例（ $\Delta t \le 400\text{ ms}$ ） | **1.3%**（优化前 20.2%，**下降 93.6%**） |
+| 单曲平均全量指法规划耗时                                 | **~236 ms**                              |
 
 ## 本地运行
 
