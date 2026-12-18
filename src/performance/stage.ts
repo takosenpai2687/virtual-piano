@@ -15,7 +15,6 @@ const STAGE_RATIO = 0.42;
 const CAM_HEIGHT = 34;
 
 export async function createStage(canvas: HTMLCanvasElement) {
-  const asset = await new GLTFLoader().loadAsync('/pianist.glb');
   const renderer = new T.WebGLRenderer({
     canvas,
     alpha: true,
@@ -35,8 +34,19 @@ export async function createStage(canvas: HTMLCanvasElement) {
   scene.environment = envTarget.texture;
   scene.environmentIntensity = 0.48;
 
-  const rig = createRig(scene, asset.scene);
+  // Build the 88-key 3D keyboard immediately so first paint never waits for pianist.glb.
   const keyboard = createKeyboard(scene);
+  let rig: ReturnType<typeof createRig> | null = null;
+  let disposed = false;
+  new GLTFLoader()
+    .loadAsync('/pianist.glb')
+    .then((asset) => {
+      if (disposed) return;
+      rig = createRig(scene, asset.scene);
+    })
+    .catch((err) => {
+      console.warn('Hand model unavailable; 3D keyboard remains active', err);
+    });
 
   const leftWorld = LEFT_EDGE - CHEEK_WIDTH;
   const rightWorld = RIGHT_EDGE + CHEEK_WIDTH;
@@ -129,8 +139,8 @@ export async function createStage(canvas: HTMLCanvasElement) {
         updateCameraFrustum();
       }
       keyboard.update(showHands ? t : -Infinity, pressed);
-      rig.visible(showHands);
-      if (!showHands) {
+      rig?.visible(showHands);
+      if (!showHands || !rig) {
         renderer.render(scene, camera);
         return;
       }
@@ -138,7 +148,8 @@ export async function createStage(canvas: HTMLCanvasElement) {
       renderer.render(scene, camera);
     },
     dispose() {
-      rig.dispose();
+      disposed = true;
+      rig?.dispose();
       keyboard.dispose();
       sun.shadow.dispose();
       envTarget.dispose();

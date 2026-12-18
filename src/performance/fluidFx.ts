@@ -717,9 +717,8 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
     uSource: { value: null },
     uTexelSize: { value: new T.Vector2(1 / simW, 1 / simH) },
     uDt: { value: 0.016 },
-    // Ultra-slow dye dissipation (0.065 -> 20-30s persistence) + gentle upward scroll drift (5.5)
-    // lets hundreds of keystrokes accumulate into a living abstract painting across the whole sky!
-    uDissipation: { value: 0.065 },
+    // Balanced dye dissipation (~1/3 of previous linger time) + gentle upward scroll drift
+    uDissipation: { value: 0.2 },
     uDriftY: { value: 5.5 }
   });
   const curlMat = makeMat(CURL_FRAG, {

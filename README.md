@@ -2,15 +2,15 @@
 
 # Virtual Piano
 
-[English](#english) · [中文](#chinese)
+<p align="center"><a href="#english">English</a> · <a href="#chinese">中文</a></p>
 
 Play a full **88-key 3D concert piano** in your browser or load any MIDI file to watch two procedurally animated PBR hands perform it over a real-time WebGL2 fluid, electric-arc, and stardust stage.
 
-[Play Live](https://tako-piano.netlify.app/) · [Watch Hands in Motion](screenshots/unravel-hands.mp4) · [Run Locally](#run-locally)
+[Play Online](https://tako-piano.netlify.app/)
 
-![Right-hand B♭ octave in Unravel on the 88-key 3D piano with viscous twilight fluid swirls, crackling electric-arc keyboard edge, stardust flares, and ice-crystal glittering note bars.](screenshots/unravel-right-octave.png)
+![Unravel on the 88-key 3D piano with viscous twilight fluid swirls, crackling electric-arc keyboard edge, stardust flares, and ice-crystal glittering note bars.](screenshots/unravel-right-octave.jpg)
 
-**Unravel · Animenz arrangement · 3:29.091** — Left hand voices A3–D4–F4 while the right hand spans a B♭4–B♭5 black-key octave, driving viscous twilight fluid swirls, crackling edge arcs, and stardust plumes directly from each key strike.
+**Unravel · Animenz arrangement · 2:11** — Full 88-key PBR concert piano with procedural two-hand fingering, driving viscous twilight fluid swirls, crackling edge arcs, and ice-crystal note bars directly from each key strike.
 
 ## Features
 
@@ -47,15 +47,15 @@ flowchart LR
 
 ### 1. Hand-Pose & Melodic Ergonomics Objective
 
-For each simultaneous note group at time $t$, the solver evaluates candidate left/right splits and order-preserving finger assignments $\mathcal{D} \subseteq \{1,2,3,4,5\}$ across five hand-span widths $w \in \{0,\dots,4\}$. Each single-hand candidate minimizes:
+For each simultaneous note group at time $t$, the solver evaluates candidate left/right splits and order-preserving finger assignments $\mathcal{D} \subseteq \lbrace 1, 2, 3, 4, 5 \rbrace$ across five hand-span widths $w \in \lbrace 0, \dots, 4 \rbrace$. Each single-hand candidate minimizes:
 
 $$
-J_{\text{pose}}(h, p) = \sum_{f \in \mathcal{D}} \Big( 8\,\delta_f^2 + 24\max(0, \delta_f - 0.48)^2 + w_{\text{edge}}(f) \Big) + 0.22\,\Delta x + \left(\frac{\Delta x}{1.8 + 0.013\,\Delta t}\right)^2 + J_{\text{trans}}
+J_{\text{pose}}(h, p) = \sum_{f \in \mathcal{D}} \Big( 8 \delta_f^2 + 24 \max(0, \delta_f - 0.48)^2 + w_{\text{edge}}(f) \Big) + 0.22 \Delta x + \left(\frac{\Delta x}{1.8 + 0.013 \Delta t}\right)^2 + J_{\text{trans}}
 $$
 
 where $\delta_f$ is the horizontal finger-pad offset error (in white-key widths), $\Delta x = |x_t - x_{t-1}|$ is wrist travel over interval $\Delta t$ (ms), and $w_{\text{edge}}(f)$ discourages awkward isolated thumb/pinky black-key landings while still allowing wide-interval anchors.
 
-The melodic transition term $J_{\text{trans}}$ encodes piano pedagogy over connected phrases ($\Delta t < 450\text{ ms}$, urgency $u = \text{clamp}(1 - \Delta t/450)$):
+The melodic transition term $J_{\text{trans}}$ encodes piano pedagogy over connected phrases with $\Delta t < 450\text{ ms}$ and urgency $u = \operatorname{clamp}(1 - \Delta t / 450)$:
 
 - Penalizes repeating the **same finger on different adjacent pitches** ($+3.2u$ stepwise, $+2.4u$ mid-span).
 - Enforces **monotonic finger order** while permitting **thumb-under** ($f_t = 1$ ascending) and **cross-over-thumb** ($f_{t-1} = 1$ descending), heavily penalizing non-thumb crossings ($+2.8u$).
@@ -65,10 +65,10 @@ The melodic transition term $J_{\text{trans}}$ encodes piano pedagogy over conne
 Rather than greedy 1-step assignment, the planner maintains a beam of width $B = 6$ across phrases (deduplicated by a packed 22-bit state signature of left/right finger masks and quantized wrist positions) minimizing cumulative two-hand cost:
 
 $$
-C(s_t) = C(s_{t-1}) + J_L + J_R + \lambda_{\text{sep}} \max\!\Big(0,\, c(w_L) + c(w_R) - (x_R - x_L)\Big) + c_{\text{split}}
+C(s_t) = C(s_{t-1}) + J_L + J_R + \lambda_{\text{sep}} \max\Big(0, c(w_L) + c(w_R) - (x_R - x_L)\Big) + c_{\text{split}}
 $$
 
-where $c(w) = 3.43 + 0.405\,w$ is the thumb-side hand clearance bound and $c_{\text{split}}$ keeps single-hand octaves intact unless a jump forces a split.
+where $c(w) = 3.43 + 0.405 w$ is the thumb-side hand clearance bound and $c_{\text{split}}$ keeps single-hand octaves intact unless a jump forces a split.
 
 ### 3. Mesh-Level Contact Verification
 
@@ -111,11 +111,11 @@ Code is licensed under [Apache 2.0](LICENSE). See [docs/hand-asset.md](docs/hand
 
 # Virtual Piano（中文说明）
 
-[Back to English](#english)
+<p align="center"><a href="#english">Back to English</a></p>
 
 在浏览器中弹奏完整的 **88 键 3D 音乐会钢琴**，或加载任意 MIDI 文件，观看两只具备 PBR 皮肤与指法求解能力的 3D 双手在实时 WebGL2 流体、电弧与星尘舞台上自动演奏。
 
-[在线体验](https://tako-piano.netlify.app/) · [观看双手演奏视频](screenshots/unravel-hands.mp4)
+[在线体验](https://tako-piano.netlify.app/)
 
 ## 核心特性
 
@@ -152,25 +152,25 @@ flowchart LR
 
 ### 1. 手型适配与演奏法代价函数
 
-在每个击键时刻 $t$，算法遍历所有合法左右手拆分与保序指号映射 $\mathcal{D} \subseteq \{1,2,3,4,5\}$ 及 5 档手张开宽度 $w \in \{0,\dots,4\}$，单手候选姿态的代价为：
+在每个击键时刻 $t$，算法遍历所有合法左右手拆分与保序指号映射 $\mathcal{D} \subseteq \lbrace 1, 2, 3, 4, 5 \rbrace$ 及 5 档手张开宽度 $w \in \lbrace 0, \dots, 4 \rbrace$，单手候选姿态的代价为：
 
 $$
-J_{\text{pose}}(h, p) = \sum_{f \in \mathcal{D}} \Big( 8\,\delta_f^2 + 24\max(0, \delta_f - 0.48)^2 + w_{\text{edge}}(f) \Big) + 0.22\,\Delta x + \left(\frac{\Delta x}{1.8 + 0.013\,\Delta t}\right)^2 + J_{\text{trans}}
+J_{\text{pose}}(h, p) = \sum_{f \in \mathcal{D}} \Big( 8 \delta_f^2 + 24 \max(0, \delta_f - 0.48)^2 + w_{\text{edge}}(f) \Big) + 0.22 \Delta x + \left(\frac{\Delta x}{1.8 + 0.013 \Delta t}\right)^2 + J_{\text{trans}}
 $$
 
 其中 $\delta_f$ 为指腹横向偏差（单位：白键宽），$\Delta x = |x_t - x_{t-1}|$ 为间隔 $\Delta t$（ms）内的手腕位移，$w_{\text{edge}}(f)$ 约束孤立黑键落指，同时允许大跨度分解音程以 1 指锚定。
 
-连贯乐句（$\Delta t < 450\text{ ms}$，紧迫度 $u = \text{clamp}(1 - \Delta t/450)$）中的旋律转移代价 $J_{\text{trans}}$ 遵循专业钢琴演奏法：
+在连贯乐句中，当间隔 $\Delta t < 450\text{ ms}$、紧迫度 $u = \operatorname{clamp}(1 - \Delta t / 450)$ 时，旋律转移代价 $J_{\text{trans}}$ 遵循专业钢琴演奏法：
 
 - 严厉惩罚**不同相邻音高连续复用同一手指**（级进 $+3.2u$，中跨度 $+2.4u$）。
 - 鼓励**顺指单调指序**，允许上行**拇指穿指**与下行**跨过拇指**，严厉惩罚非拇指交叉（$+2.8u$）。
 
 ### 2. 跨乐句去重束搜索与网格级触键验证
 
-求解器在整个乐句内维持宽度 $B = 6$ 的多步束搜索（以 22-bit 整数签名对左右手激活指型与量化腕位去重），联合优化双手总代价并保证双手安全间距 $c(w) = 3.43 + 0.405\,w$：
+求解器在整个乐句内维持宽度 $B = 6$ 的多步束搜索（以 22-bit 整数签名对左右手激活指型与量化腕位去重），联合优化双手总代价并保证双手安全间距 $c(w) = 3.43 + 0.405 w$：
 
 $$
-C(s_t) = C(s_{t-1}) + J_L + J_R + \lambda_{\text{sep}} \max\!\Big(0,\, c(w_L) + c(w_R) - (x_R - x_L)\Big) + c_{\text{split}}
+C(s_t) = C(s_{t-1}) + J_L + J_R + \lambda_{\text{sep}} \max\Big(0, c(w_L) + c(w_R) - (x_R - x_L)\Big) + c_{\text{split}}
 $$
 
 运行时由 [contact.ts](src/performance/contact.ts) 在 CPU 端镜像 GPU 蒙皮变形，逐三角面检测指腹与相邻黑键的间隙，微调指节弯曲度并在必要时抬腕避免任何穿模。
