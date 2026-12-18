@@ -1,6 +1,6 @@
-import { computed, type Ref, type ComputedRef } from 'vue';
+import { computed, type Ref } from 'vue';
 import type { MidiNote, KeyboardRect, Bubble } from '@/types/piano';
-import { COLOR_WHEEL, SHADOW_BLUR } from '@/types/piano';
+import { COLOR_WHEEL, MIN_MIDI_KEY, PIANO_TOP_RATIO, SHADOW_BLUR } from '@/types/piano';
 
 /**
  * Composable for managing falling note visualization (bubbles)
@@ -25,7 +25,7 @@ export function useNoteVisualization(
   });
 
   const calculateBubbles = (): Bubble[] => {
-    const pianoY = canvasHeight.value * 0.73;
+    const pianoY = canvasHeight.value * PIANO_TOP_RATIO;
     const bubbles: Bubble[] = [];
     const bubbleWidth = cachedBubbleWidth.value;
     const currentTime = playbackTime.value;
@@ -41,7 +41,7 @@ export function useNoteVisualization(
       // Skip notes that have already passed
       if (note.TimeMs + note.DurationMs < minVisibleTime) continue;
       const midiKey = note.Key;
-      const keyIndex = midiKey - 36;
+      const keyIndex = midiKey - MIN_MIDI_KEY;
 
       // Find the keyboard rect for this key
       const keyRect = keyboardRects.value[keyIndex];
@@ -136,6 +136,12 @@ export function useNoteVisualization(
 
   const drawBubbles = (bubbles: Bubble[]) => {
     if (!ctx.value) return;
+    const pianoY = canvasHeight.value * PIANO_TOP_RATIO;
+
+    ctx.value.save();
+    ctx.value.beginPath();
+    ctx.value.rect(0, 0, ctx.value.canvas.width, pianoY);
+    ctx.value.clip();
 
     bubbles.forEach((b) => {
       ctx.value!.save();
@@ -160,6 +166,8 @@ export function useNoteVisualization(
 
       ctx.value!.restore();
     });
+
+    ctx.value.restore();
   };
 
   return {

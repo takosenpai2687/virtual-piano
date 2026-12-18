@@ -12,15 +12,129 @@ const stretch = [0.164, 0.066, 0.014, -0.074, -0.3];
 const down = [0.06, 0.428, 0.29, 0.25, 0.45];
 const up = [-0.086, 0.08, 0.05, 0.02, 0.12];
 
+function createSkinTextures() {
+  if (typeof document === 'undefined') return null;
+  const size = 256;
+  const bumpCanvas = document.createElement('canvas');
+  const roughCanvas = document.createElement('canvas');
+  bumpCanvas.width = roughCanvas.width = size;
+  bumpCanvas.height = roughCanvas.height = size;
+  const bCtx = bumpCanvas.getContext('2d');
+  const rCtx = roughCanvas.getContext('2d');
+  if (!bCtx || !rCtx) return null;
+
+  const bImg = bCtx.createImageData(size, size);
+  const rImg = rCtx.createImageData(size, size);
+  // Deterministic tileable multi-frequency skin pore & fine-crease micro-grain.
+  const hash = (x: number, y: number) => {
+    const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
+    return s - Math.floor(s);
+  };
+  const vnoise = (u: number, v: number, period: number) => {
+    const fx = u * period;
+    const fy = v * period;
+    const ix = Math.floor(fx);
+    const iy = Math.floor(fy);
+    const tx = fx - ix;
+    const ty = fy - iy;
+    const sx = tx * tx * (3 - 2 * tx);
+    const sy = ty * ty * (3 - 2 * ty);
+    const x0 = ((ix % period) + period) % period;
+    const x1 = (x0 + 1) % period;
+    const y0 = ((iy % period) + period) % period;
+    const y1 = (y0 + 1) % period;
+    const n00 = hash(x0, y0);
+    const n10 = hash(x1, y0);
+    const n01 = hash(x0, y1);
+    const n11 = hash(x1, y1);
+    return (n00 * (1 - sx) + n10 * sx) * (1 - sy) + (n01 * (1 - sx) + n11 * sx) * sy;
+  };
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const coarse = vnoise(u, v, 16);
+      const mid = vnoise(u, v, 48);
+      const fine = vnoise(u, v, 96);
+      // Fine transverse skin lines + subtle pores
+      const grain = coarse * 0.35 + mid * 0.4 + fine * 0.25;
+      const bVal = Math.round(Math.max(0, Math.min(255, grain * 255)));
+      // Roughness map centered around ~0.55 with organic specular break-up
+      const rVal = Math.round(Math.max(0, Math.min(255, (0.46 + grain * 0.22) * 255)));
+      const idx = (y * size + x) * 4;
+      bImg.data[idx] = bImg.data[idx + 1] = bImg.data[idx + 2] = bVal;
+      bImg.data[idx + 3] = 255;
+      rImg.data[idx] = rImg.data[idx + 1] = rImg.data[idx + 2] = rVal;
+      rImg.data[idx + 3] = 255;
+    }
+  }
+  bCtx.putImageData(bImg, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
+
+  const bumpMap = new T.CanvasTexture(bumpCanvas);
+  const roughnessMap = new T.CanvasTexture(roughCanvas);
+  for (const tex of [bumpMap, roughnessMap]) {
+    tex.wrapS = tex.wrapT = T.RepeatWrapping;
+    tex.repeat.set(5, 5);
+    tex.needsUpdate = true;
+  }
+  return { bumpMap, roughnessMap };
+}
+
 export function createRig(scene: T.Scene, asset: T.Group) {
-  const mat = new T.MeshStandardMaterial({
-    color: 0xe8ad96,
-    roughness: 0.49,
+  const skinTex = createSkinTextures();
+  const mat = new T.MeshPhysicalMaterial({
+    color: 0xdca086,
+    roughness: skinTex ? 1.0 : 0.54,
     metalness: 0,
-    vertexColors: true
+    vertexColors: true,
+    sheen: 0.3,
+    sheenRoughness: 0.66,
+    sheenColor: new T.Color(0xffb8a0),
+    clearcoat: 0.9,
+    clearcoatRoughness: 0.12,
+    envMapIntensity: 0.52,
+    ...(skinTex
+      ? { bumpMap: skinTex.bumpMap, bumpScale: 0.0022, roughnessMap: skinTex.roughnessMap }
+      : {})
   });
-  // Tint the distal pads and joints in bind space so blush follows the skin.
-  const geometry = (asset.getObjectByName('hand_mesh') as T.SkinnedMesh).geometry;
+  // Spatially varying PBR: keep skin soft/matte-satin (clearcoat ~0.04) while
+  // giving fingernails glossy keratin speculars (low roughness, high clearcoat).
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute float aNail;
+        varying float vNail;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vNail = aNail;`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying float vNail;`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor = mix(roughnessFactor, 0.16, vNail);`
+      )
+      .replace(
+        '#include <lights_physical_fragment>',
+        `#include <lights_physical_fragment>
+        material.clearcoat = mix(0.04, 0.9, vNail);
+        material.clearcoatRoughness = mix(0.52, 0.11, vNail);`
+      );
+  };
+  // Tint the distal pads, joints, crease AO and anatomically placed fingernails in bind space.
+  const baseMesh = asset.getObjectByName('hand_mesh') as T.SkinnedMesh;
+  const geometry = baseMesh.geometry;
   const position = geometry.getAttribute('position');
   // Cup the palm across the metacarpals, tapering to zero at wrist and digits.
   for (let i = 0; i < position.count; i++) {
@@ -30,17 +144,128 @@ export function createRig(scene: T.Scene, asset: T.Group) {
     position.setZ(i, position.getZ(i) - 0.032 * arch);
   }
   geometry.computeVertexNormals();
+  const normal = geometry.getAttribute('normal');
+  const skinIndex = geometry.getAttribute('skinIndex');
+  const bones = baseMesh.skeleton.bones;
+
+  // Measure each distal phalanx (*_03) bounds in bind space for accurate nail placement.
+  const tipNames = names.map((n) => n + '_03');
+  const tipBounds = tipNames.map(() => ({
+    xmin: Infinity,
+    xmax: -Infinity,
+    ymin: Infinity,
+    ymax: -Infinity
+  }));
+  for (let i = 0; i < position.count; i++) {
+    const f = tipNames.indexOf(bones[skinIndex.getX(i)].name);
+    if (f < 0) continue;
+    const x = position.getX(i),
+      y = position.getY(i);
+    const b = tipBounds[f];
+    if (x < b.xmin) b.xmin = x;
+    if (x > b.xmax) b.xmax = x;
+    if (y < b.ymin) b.ymin = y;
+    if (y > b.ymax) b.ymax = y;
+  }
+
+  const lunulaStrength = [0.44, 0.32, 0.28, 0.22, 0.16];
+  const nailAttr = new Float32Array(position.count);
   const colors = new Float32Array(position.count * 3);
   for (let i = 0; i < position.count; i++) {
-    const y = position.getY(i),
-      x = position.getX(i);
+    const x = position.getX(i),
+      y = position.getY(i);
+    const nx = normal.getX(i),
+      nz = normal.getZ(i);
+    const boneName = bones[skinIndex.getX(i)].name;
+    const isDigit = !boneName.startsWith('hand') && !boneName.startsWith('forearm');
+
+    // Warm rosy subsurface blush at fingertips, knuckles and outer palm edge.
     const warmth = Math.max(
       T.MathUtils.smoothstep(y, 1.28, 1.5),
       0.55 * Math.exp(-Math.pow((y - 1.16) / 0.065, 2)),
       T.MathUtils.smoothstep(-x, 0.22, 0.32)
     );
-    colors.set([1, 0.99 - 0.18 * warmth, 1 - 0.13 * warmth], i * 3);
+
+    // Baked geometric ambient occlusion:
+    const interFinger =
+      isDigit && !boneName.startsWith('thumb')
+        ? Math.abs(nx) *
+          T.MathUtils.smoothstep(y, 1.05, 1.22) *
+          (1 - T.MathUtils.smoothstep(y, 1.34, 1.5))
+        : 0;
+    const palmShade = Math.max(0, nz) * 0.2;
+    const wristCrease = 0.1 * Math.exp(-Math.pow((y - 0.82) / 0.055, 2));
+    const ao = 1 - Math.min(0.36, interFinger * 0.3 + palmShade + wristCrease);
+
+    let r = ao * (1 + 0.04 * (1 - ao));
+    let g = ao * (0.99 - 0.2 * warmth) * (1 - 0.08 * (1 - ao));
+    let b = ao * (1 - 0.15 * warmth) * (1 - 0.12 * (1 - ao));
+
+    // Anatomical fingernail plate, subtle cuticle rim, lunula (半月牙) & translucent free edge.
+    const tipIdx = tipNames.indexOf(boneName);
+    let nailMask = 0;
+    if (tipIdx >= 0) {
+      const tb = tipBounds[tipIdx];
+      const cx = (tb.xmin + tb.xmax) * 0.5;
+      const hx = Math.max(1e-4, (tb.xmax - tb.xmin) * 0.5);
+      const v = (y - tb.ymin) / Math.max(1e-4, tb.ymax - tb.ymin);
+      const u = (x - cx) / (hx * (tipIdx === 0 ? 0.78 : 0.74));
+      // Dorsal facing test (thumb nail is rotated slightly outward/radially)
+      const dorsalDot = tipIdx === 0 ? -nz * 0.82 - nx * 0.57 : -nz;
+      const dorsalMask = T.MathUtils.smoothstep(dorsalDot, 0.42, 0.72);
+
+      // Rounded oval base at v ≈ 0.30, curved distal tip at v ≈ 0.94
+      const baseCurve = 0.3 + 0.09 * u * u;
+      const tipCurve = 0.94 - 0.08 * u * u;
+      const widthMask = 1 - T.MathUtils.smoothstep(Math.abs(u), 0.78, 1.04);
+      const lenMask =
+        T.MathUtils.smoothstep(v, baseCurve - 0.04, baseCurve + 0.03) *
+        (1 - T.MathUtils.smoothstep(v, tipCurve - 0.03, tipCurve + 0.05));
+      nailMask = dorsalMask * widthMask * lenMask;
+
+      // Subtle rose cuticle fold just proximal to the nail base
+      const cuticle =
+        dorsalMask *
+        widthMask *
+        Math.exp(-Math.pow((v - (baseCurve - 0.035)) / 0.035, 2)) *
+        (1 - nailMask);
+      if (cuticle > 0.01) {
+        r = T.MathUtils.lerp(r, r * 0.96, cuticle * 0.45);
+        g = T.MathUtils.lerp(g, g * 0.88, cuticle * 0.45);
+        b = T.MathUtils.lerp(b, b * 0.88, cuticle * 0.45);
+      }
+
+      if (nailMask > 0.01) {
+        // Clean rosy-translucent nail bed (distinct from warmer peach finger skin)
+        let nr = 1.04;
+        let ng = 0.87;
+        let nb = 0.86;
+
+        // Subtle pale milky lunula (半月牙) at the proximal crescent of the nail
+        const lunulaArch = baseCurve + 0.16 * Math.max(0, 1 - u * u * 1.15);
+        const lunula =
+          (1 - T.MathUtils.smoothstep(v, lunulaArch - 0.05, lunulaArch + 0.04)) *
+          lunulaStrength[tipIdx];
+        nr = T.MathUtils.lerp(nr, 1.14, lunula);
+        ng = T.MathUtils.lerp(ng, 1.1, lunula);
+        nb = T.MathUtils.lerp(nb, 1.07, lunula);
+
+        // Soft translucent whitish free edge at the distal tip of the nail
+        const freeEdge = T.MathUtils.smoothstep(v, tipCurve - 0.12, tipCurve - 0.02) * 0.46;
+        nr = T.MathUtils.lerp(nr, 1.15, freeEdge);
+        ng = T.MathUtils.lerp(ng, 1.12, freeEdge);
+        nb = T.MathUtils.lerp(nb, 1.08, freeEdge);
+
+        r = T.MathUtils.lerp(r, nr, nailMask);
+        g = T.MathUtils.lerp(g, ng, nailMask);
+        b = T.MathUtils.lerp(b, nb, nailMask);
+      }
+    }
+
+    nailAttr[i] = nailMask;
+    colors.set([r, g, b], i * 3);
   }
+  geometry.setAttribute('aNail', new T.BufferAttribute(nailAttr, 1));
   geometry.setAttribute('color', new T.BufferAttribute(colors, 3));
   const hands = [-1, 1].map((dir) => {
     const root = clone(asset);
@@ -49,6 +274,7 @@ export function createRig(scene: T.Scene, asset: T.Group) {
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     mesh.frustumCulled = false;
+
     const fingers = names.map((n, i) => {
       const base = root.getObjectByName(n + '_01')!;
       const mid = root.getObjectByName(n + '_02')!;
@@ -94,7 +320,11 @@ export function createRig(scene: T.Scene, asset: T.Group) {
           key !== null && Number.isInteger(keyCenter(key)) ? pose.fingers[f] * (1 - contact) : 0
         );
         wrist.quaternion.copy(rest);
-        wrist.rotateY(dir * 0.038 * pose.drift * (1 - contact));
+        // Subtle pronation/supination weight transfer toward whichever side
+        // of the hand (thumb vs pinky) is actively striking.
+        const balance =
+          pose.fingers[4] + 0.5 * pose.fingers[3] - (pose.fingers[0] + 0.5 * pose.fingers[1]);
+        wrist.rotateY((dir * 0.038 * pose.drift - 0.045 * balance) * (1 - contact));
         const rise = 0.125 * breath + 0.08 * pose.lift + 0.064 * (1 - impact);
         wrist.rotateX(
           mix(-0.045 + 0.027 * impact + rise, (v) => v.wrist) + 0.07 * (calibrated - contact)
@@ -189,6 +419,8 @@ export function createRig(scene: T.Scene, asset: T.Group) {
       hands.forEach((h) => h.mesh.skeleton.dispose());
       geometry.dispose();
       mat.dispose();
+      skinTex?.bumpMap.dispose();
+      skinTex?.roughnessMap.dispose();
     }
   };
 }

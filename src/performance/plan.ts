@@ -46,12 +46,70 @@ export const clearance = (wide: number) => 3.43 + 0.405 * wide;
 const subsets = Array.from({ length: 32 }, (_, mask) =>
   [0, 1, 2, 3, 4].filter((f) => mask & (1 << f))
 );
+
+// Ergonomic transition cost between consecutive poses of the same hand.
+// Models standard piano pedagogy: avoid repeating the same finger on different
+// adjacent pitches, prefer monotonic finger order, allow thumb-under and
+// cross-over-thumb, and penalize non-thumb finger crossings.
+function transitionCost(last: Pose, digits: number[], ordered: Hit[], dir: number, dt: number) {
+  if (dt >= 450 || last.t < 0) return 0;
+  const prevDigits: number[] = [];
+  for (let f = 0; f < 5; f++) if (last.keys[f] !== null) prevDigits.push(f);
+  if (prevDigits.length !== 1 || digits.length !== 1) return 0;
+
+  const f0 = prevDigits[0];
+  const k0 = last.keys[f0]!;
+  const f1 = digits[0];
+  const k1 = ordered[0].key;
+  const urgency = clamp(1 - dt / 450);
+
+  if (k1 === k0) {
+    // Same key repeated: same finger is natural at moderate tempo.
+    return f1 === f0 ? 0 : 0.25 * urgency;
+  }
+
+  const dx = dir * (ordered[0].x - keyCenter(k0));
+  const absDx = Math.abs(dx);
+  const df = f1 - f0;
+  let penalty = 0;
+
+  if (f1 === f0) {
+    // Same finger on two different notes in a connected phrase.
+    penalty += (absDx <= 2.5 ? 3.2 : absDx <= 5.5 ? 2.4 : 0.6) * urgency;
+  } else if (dx > 0 && df < 0) {
+    // Ascending (toward pinky) while switching to a lower-numbered finger.
+    if (f1 === 0) {
+      // Thumb-under: natural onto a white key, awkward onto a black key or from pinky.
+      penalty += (ordered[0].black ? 1.45 : 0.3) * urgency;
+      if (f0 === 4) penalty += 0.9 * urgency;
+    } else if (absDx < 5) {
+      // Non-thumb finger crossing backward while ascending.
+      penalty += 2.8 * urgency;
+    }
+  } else if (dx < 0 && df > 0) {
+    // Descending (toward thumb) while switching to a higher-numbered finger.
+    if (f0 === 0) {
+      // Crossing over the thumb: standard pianist technique (especially 1->2, 1->3, 1->4).
+      penalty += (f1 === 4 ? 0.95 : 0.3) * urgency;
+    } else if (absDx < 5) {
+      // Non-thumb finger crossing over another non-thumb finger.
+      penalty += 2.8 * urgency;
+    }
+  } else if (absDx <= 1.5 && dt < 200 && ((f0 === 3 && f1 === 4) || (f0 === 4 && f1 === 3))) {
+    // Mild preference against fast 4-5 adjacent alternation when stronger fingers fit.
+    penalty += 0.35 * urgency;
+  }
+
+  return penalty;
+}
+
 function fit(notes: Hit[], dir: number, last: Pose, t: number) {
   if (!notes.length) return [{ pose: last, cost: 0 }];
   const ordered = dir === 1 ? notes : [...notes].reverse();
   const result: { pose: Pose; cost: number }[] = [];
   const depth = Number(notes.some((n) => n.black));
-  const dt = Math.min(520, t - last.t);
+  const rawDt = t - last.t;
+  const dt = Math.min(520, rawDt);
   const hold = Math.min(600, ...notes.map((n) => n.end - t));
   function add(
     digits: number[],
@@ -64,6 +122,7 @@ function fit(notes: Hit[], dir: number, last: Pose, t: number) {
     const travel = Math.abs(x - last.x);
     const cost =
       error +
+      transitionCost(last, digits, ordered, dir, rawDt) +
       0.22 * travel +
       (travel / (1.8 + dt * 0.013)) ** 2 +
       0.19 * Math.abs(wide - last.wide) +
@@ -99,7 +158,9 @@ function fit(notes: Hit[], dir: number, last: Pose, t: number) {
         const miss = Math.abs(x - centers[j]);
         error += miss ** 2 * 8 + Math.max(0, miss - 0.48) ** 2 * 24;
         if (f === 0 || f === 4) error += ordered[j].black ? 0.65 : 0.19;
-        if (f === 0 && ordered[j].black && digits.length === 1) error += 1.6;
+        // Mildly discourage isolated thumb on black keys, while still letting
+        // lookahead anchor the thumb on a black key for wide broken intervals.
+        if (f === 0 && ordered[j].black && digits.length === 1) error += 0.55;
       });
       add(digits, x, wide, Math.max(depth, digits[0] === 0 ? 0.4 + wide * 0.17 : 0), error);
     }
@@ -136,30 +197,47 @@ export function planHands(notes: MidiNote[]): Plan {
     group.sort((a, b) => a.x - b.x);
     // Prefer one hand for an isolated octave unless a jump makes that impractical.
     const splitCost = group.length === 2 && group[1].x - group[0].x === 7 ? 4.6 : 1.46;
-    const next: State[] = [];
+    const bestBySig = new Map<number, State>();
+    const fingerMask = (p: Pose) =>
+      (p.keys[0] !== null ? 1 : 0) |
+      (p.keys[1] !== null ? 2 : 0) |
+      (p.keys[2] !== null ? 4 : 0) |
+      (p.keys[3] !== null ? 8 : 0) |
+      (p.keys[4] !== null ? 16 : 0);
     for (const state of states) {
       const { left, right } = state;
       for (let split = Math.max(0, group.length - 5); split <= Math.min(5, group.length); split++) {
         const ls = fit(group.slice(0, split), -1, left, t);
         const rs = fit(group.slice(split), 1, right, t);
-        let best: State | undefined;
-        for (const a of ls)
+        for (const a of ls) {
+          const lm = fingerMask(a.pose);
+          const lx = Math.max(0, Math.min(63, Math.round(a.pose.x) + 12));
           for (const b of rs) {
             const overlap = clearance(a.pose.wide) + clearance(b.pose.wide) - (b.pose.x - a.pose.x);
             const both = a.pose !== left && b.pose !== right;
-            const cost =
+            const totalCost =
+              state.cost +
               a.cost +
               b.cost +
               Math.max(0, overlap) * (both ? 4 : 1.25) +
               (split > 0 && split < group.length ? splitCost : 0);
-            if (!best || cost + state.cost < best.cost)
-              best = { left: a.pose, right: b.pose, cost: cost + state.cost, prev: state };
+            const rm = fingerMask(b.pose);
+            const rx = Math.max(0, Math.min(63, Math.round(b.pose.x) + 12));
+            // Pack (lm:5, lx:6, rm:5, rx:6) into a 22-bit integer key (zero GC churn).
+            const sig = (lm << 17) | (lx << 11) | (rm << 6) | rx;
+            const existing = bestBySig.get(sig);
+            if (!existing || totalCost < existing.cost) {
+              bestBySig.set(sig, { left: a.pose, right: b.pose, cost: totalCost, prev: state });
+            }
           }
-        if (best) next.push(best);
+        }
       }
     }
-    const limit = i < notes.length && notes[i].TimeMs - t < 75 ? 6 : 1;
-    states = next.sort((a, b) => a.cost - b.cost).slice(0, limit);
+    // Keep a diverse multi-step beam across phrases so fingerings look ahead
+    // instead of collapsing to 1-step greedy choices between eighth notes.
+    const nextGap = i < notes.length ? notes[i].TimeMs - t : Infinity;
+    const limit = nextGap > 650 ? 1 : 6;
+    states = [...bestBySig.values()].sort((a, b) => a.cost - b.cost).slice(0, limit);
   }
   for (let state = states[0]; state.prev; state = state.prev) {
     if (state.left !== state.prev.left) plan[0].push(state.left);

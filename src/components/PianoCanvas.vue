@@ -73,7 +73,11 @@
 
     <!-- Debug Text -->
     <div
-      v-if="debugText && !isPlaying"
+      v-if="
+        debugText &&
+        !isPlaying &&
+        (playbackTime === 0 || debugText !== 'PRESS PLAY BUTTON OR SPACE')
+      "
       class="fixed top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 text-white/20 font-bold z-0 pointer-events-none select-none tracking-widest whitespace-nowrap"
       style="font-size: 2.5rem"
     >
@@ -158,6 +162,8 @@ import {
   BLACK,
   KB_FONT,
   KB_FONT_SIZE,
+  MIN_MIDI_KEY,
+  PIANO_TOP_RATIO,
   SHADOW_BLUR,
   COLOR_WHEEL,
   midiKeyToNote
@@ -596,7 +602,7 @@ const playNotesInTimeRange = (fromTime: number, toTime: number) => {
 const triggerManualPlayEffects = (midiKey: number) => {
   if (!particleEffects) return;
 
-  const keyIndex = midiKey - 36;
+  const keyIndex = midiKey - MIN_MIDI_KEY;
   const keyRect = keyboardRects.value[keyIndex];
   if (!keyRect) return;
 
@@ -631,7 +637,7 @@ const triggerManualPlayEffects = (midiKey: number) => {
 const drawKey = (r: KeyboardRect, currentKeysSet: Set<number>) => {
   if (!ctx) return;
 
-  const isKeyDown = currentKeysSet.has(r.index + 36);
+  const isKeyDown = currentKeysSet.has(r.index + MIN_MIDI_KEY);
   const glowEffect = particleEffects.keyGlowEffects.value.get(r.index);
 
   // Apply pressed-in effect with inset shadow and slight size reduction
@@ -877,7 +883,7 @@ const drawKey = (r: KeyboardRect, currentKeysSet: Set<number>) => {
       ctx.fillText(r.text || '', x, y);
 
       // Draw note name (A-G) at the bottom of white keys
-      const midiKey = r.index + 36;
+      const midiKey = r.index + MIN_MIDI_KEY;
       const fullNote = midiKeyToNote[midiKey] || '';
       const noteLetter = fullNote.replace(/[0-9#]/g, ''); // Extract just the letter (A-G)
 
@@ -943,7 +949,7 @@ const update = () => {
   const bubbles = noteVisualization.calculateBubbles();
 
   // Check for bubble collisions and trigger effects
-  const pianoYVal = canvasHeight.value * 0.73;
+  const pianoYVal = canvasHeight.value * PIANO_TOP_RATIO;
   bubbles.forEach((bubble) => {
     if (isPlaying.value && noteVisualization.checkBubbleCollision(bubble, pianoYVal)) {
       const color = bubble.color;
@@ -1047,7 +1053,7 @@ const onResize = () => {
   engine.setDimensions(canvasWidth.value, canvasHeight.value);
   keyboardRects.value = engine.createKeyboardRects();
 
-  pianoY.value = canvasHeight.value * 0.73;
+  pianoY.value = canvasHeight.value * PIANO_TOP_RATIO;
 
   // Cache key dimensions for performance
   cachedWhiteKeyWidth.value = keyboardRects.value[0]?.width || 0;
@@ -1294,7 +1300,7 @@ onUnmounted(() => {
   left: 0;
   width: 100%;
   height: 60px;
-  z-index: 5555;
+  z-index: 15;
   pointer-events: none;
   user-select: none;
   -webkit-user-select: none;

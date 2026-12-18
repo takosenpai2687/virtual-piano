@@ -1,6 +1,12 @@
 import type { MidiNote, Bubble, KeyboardRect } from '@/types/piano';
 import {
+  MIN_MIDI_KEY,
+  MAX_MIDI_KEY,
+  N_KEYS,
   N_WHITE_KEYS,
+  CHEEK_MARGIN_KEYS,
+  KEYBOARD_HEIGHT_RATIO,
+  PIANO_TOP_RATIO,
   MIN_VEL,
   MAX_VEL,
   COLOR_WHEEL,
@@ -17,6 +23,7 @@ export class PianoEngine {
   private currentMidiKeys: number[] = [];
   private audioLoaded = false;
   private cvHeight = 0;
+  private marginLeft = 0;
   private whiteKeyWidth = 0;
   private blackKeyWidth = 0;
   private whiteKeyHeight = 0;
@@ -103,12 +110,12 @@ export class PianoEngine {
   }
 
   createBubbles(notes: MidiNote[], keyboardRects: KeyboardRect[]): Bubble[] {
-    const validNotes = notes.filter((n) => n.Key >= 36 && n.Key <= 96);
+    const validNotes = notes.filter((n) => n.Key >= MIN_MIDI_KEY && n.Key <= MAX_MIDI_KEY);
     const whiteKeyWidth = keyboardRects[0]?.width || 0;
     const blackKeyWidth = keyboardRects.find((r) => r.isBlack)?.width || 0;
 
     const bubbles: Bubble[] = validNotes.map((midi) => {
-      const keyboardRect = keyboardRects[midi.Key - 36];
+      const keyboardRect = keyboardRects[midi.Key - MIN_MIDI_KEY];
       const width = whiteKeyWidth - blackKeyWidth;
       const height = midi.DurationMs;
       const x = keyboardRect.x + keyboardRect.width / 2 - width / 2;
@@ -120,7 +127,7 @@ export class PianoEngine {
         width,
         height,
         color: COLOR_WHEEL[midi.Key % COLOR_WHEEL.length],
-        keyboardRectIndex: midi.Key - 36
+        keyboardRectIndex: midi.Key - MIN_MIDI_KEY
       };
     });
 
@@ -130,7 +137,7 @@ export class PianoEngine {
   updateBubbles(bubbles: Bubble[], keyboardRects: KeyboardRect[], dt: number): Bubble[] {
     const whiteKeyWidth = keyboardRects[0]?.width || 0;
     const blackKeyWidth = keyboardRects.find((r) => r.isBlack)?.width || 0;
-    const maxY = this.cvHeight - this.whiteKeyHeight;
+    const maxY = this.cvHeight * PIANO_TOP_RATIO;
 
     return bubbles
       .map((b) => {
@@ -146,95 +153,83 @@ export class PianoEngine {
   }
 
   setDimensions(width: number, height: number): void {
-    // Width and height are used to calculate keyboard dimensions
+    // Match the 3D grand piano horizontal span (52 white keys + left/right cheekblocks).
+    const totalKeyWidths = N_WHITE_KEYS + CHEEK_MARGIN_KEYS * 2;
     this.cvHeight = height;
-    this.whiteKeyWidth = width / N_WHITE_KEYS;
+    this.whiteKeyWidth = width / totalKeyWidths;
+    this.marginLeft = this.whiteKeyWidth * CHEEK_MARGIN_KEYS;
     this.blackKeyWidth = this.whiteKeyWidth * 0.58;
-    this.whiteKeyHeight = height * 0.27;
+    this.whiteKeyHeight = height * KEYBOARD_HEIGHT_RATIO;
     this.blackKeyHeight = this.whiteKeyHeight * 0.618;
   }
 
   createKeyboardRects(): KeyboardRect[] {
     const keyboardRects: KeyboardRect[] = [];
+    const keyTopY = this.cvHeight * PIANO_TOP_RATIO;
+    const isBlackPitch = (pc: number) => pc === 1 || pc === 3 || pc === 6 || pc === 8 || pc === 10;
 
-    // Add White Keys
-    for (let i = 0; i < N_WHITE_KEYS; i++) {
-      keyboardRects.push({
-        index: i,
-        isBlack: false,
-        wkIndex: i,
-        bkIndex: null,
-        x: i * this.whiteKeyWidth,
-        y: this.cvHeight - this.whiteKeyHeight,
-        width: this.whiteKeyWidth,
-        height: this.whiteKeyHeight,
-        fillStyle: WHITE,
-        strokeStyle: BLACK,
-        lineWidth: 1.5,
-        text: null
-      });
-    }
+    let wk = 0;
+    let bk = 0;
+    for (let i = 0; i < N_KEYS; i++) {
+      const midi = MIN_MIDI_KEY + i;
+      const black = isBlackPitch(midi % 12);
+      const note = midiKeyToNote[midi];
+      // Preserve computer keyboard hotkeys only for the original 61-key range (C2-C7).
+      const text =
+        midi >= 36 && midi <= 96 ? noteToKeyboard[note.slice(0, 2)]?.toUpperCase() || null : null;
 
-    // Add Black Keys
-    for (let i = 0; i < 5; i++) {
-      const offsetX = (i * 7 + 1) * this.whiteKeyWidth - this.blackKeyWidth / 2;
-      const bKeysTmp: KeyboardRect[] = [];
-
-      for (let j = 0; j < 5; j++) {
-        bKeysTmp.push({
-          index: 0,
+      if (!black) {
+        keyboardRects.push({
+          index: i,
+          isBlack: false,
+          wkIndex: wk,
+          bkIndex: null,
+          x: this.marginLeft + wk * this.whiteKeyWidth,
+          y: keyTopY,
+          width: this.whiteKeyWidth,
+          height: this.whiteKeyHeight,
+          fillStyle: WHITE,
+          strokeStyle: BLACK,
+          lineWidth: 1.5,
+          text
+        });
+        wk++;
+      } else {
+        // Black key straddles the boundary between the previous white key (wk - 1) and next (wk).
+        keyboardRects.push({
+          index: i,
           isBlack: true,
           wkIndex: null,
-          bkIndex: i * 5 + j,
-          x: 0,
-          y: this.cvHeight - this.whiteKeyHeight,
+          bkIndex: bk,
+          x: this.marginLeft + wk * this.whiteKeyWidth - this.blackKeyWidth / 2,
+          y: keyTopY,
           width: this.blackKeyWidth,
           height: this.blackKeyHeight,
           fillStyle: BLACK,
           strokeStyle: BLACK,
           lineWidth: 1.0,
-          text: null
+          text
         });
+        bk++;
       }
-
-      bKeysTmp[0].x = offsetX; // C#
-      bKeysTmp[1].x = offsetX + this.whiteKeyWidth; // D#
-      bKeysTmp[2].x = offsetX + 3 * this.whiteKeyWidth; // F#
-      bKeysTmp[3].x = offsetX + 4 * this.whiteKeyWidth; // G#
-      bKeysTmp[4].x = offsetX + 5 * this.whiteKeyWidth; // A#
-
-      keyboardRects.push(...bKeysTmp);
     }
-
-    // Sort by x-coord and set index
-    keyboardRects.sort((a, b) => a.x - b.x);
-    keyboardRects.forEach((r, i) => {
-      r.index = i;
-      const note = midiKeyToNote[i + 36];
-      r.text = noteToKeyboard[note.slice(0, 2)]?.toUpperCase() || null;
-    });
 
     return keyboardRects;
   }
 
   resolveKeyByMouse(x: number, y: number, keyboardRects: KeyboardRect[]): number | null {
-    const wkIndex = Math.floor(x / this.whiteKeyWidth);
-    let keysToCheck: number[] = [];
+    const wkIndex = Math.floor((x - this.marginLeft) / this.whiteKeyWidth);
+    if (wkIndex < 0 || wkIndex >= N_WHITE_KEYS) return null;
 
-    if (wkIndex === 0) {
-      keysToCheck = [0, 1];
-    } else if (wkIndex === 35) {
-      keysToCheck = [60];
-    } else {
-      const realIndex = keyboardRects.findIndex((e) => e.wkIndex === wkIndex);
-      if (realIndex >= 0) {
-        keysToCheck = [realIndex, realIndex - 1, realIndex + 1];
-      }
-    }
+    const realIndex = keyboardRects.findIndex((e) => e.wkIndex === wkIndex);
+    if (realIndex < 0) return null;
+    const keysToCheck = [realIndex, realIndex - 1, realIndex + 1].filter(
+      (k) => k >= 0 && k < keyboardRects.length
+    );
 
     for (const k of keysToCheck) {
       if (this.isWithinRect({ x, y }, keyboardRects[k])) {
-        return k + 36;
+        return k + MIN_MIDI_KEY;
       }
     }
     return null;

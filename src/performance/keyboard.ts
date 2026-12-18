@@ -3,6 +3,12 @@ import { keyCenter } from './plan.ts';
 import type { MidiNote } from '../types/piano';
 
 export const length = 7.55;
+export const MIN_KEY = 21;
+export const KEY_COUNT = 88;
+export const LEFT_EDGE = -9;
+export const RIGHT_EDGE = 43;
+export const CHEEK_WIDTH = 0;
+
 const front = length * 0.382;
 const blackHeight = 0.51;
 const half = 0.29;
@@ -39,21 +45,43 @@ function body(black: boolean, left: boolean, right: boolean) {
 export function createKeyboard(scene: T.Scene) {
   const blackAt = new Map<number, number>(),
     whiteAt: number[] = [];
-  const centers = Array.from({ length: 61 }, (_, i) => keyCenter(i + 36));
+  const centers = Array.from({ length: KEY_COUNT }, (_, i) => keyCenter(i + MIN_KEY));
   centers.forEach((x, i) => (Number.isInteger(x) ? blackAt.set(x, i) : whiteAt.push(i)));
   const geometries = new Map<string, T.BufferGeometry>();
-  const ivory = new T.Color('#eeeeed'),
-    ebony = new T.Color('#171922'),
+
+  const ivory = new T.Color('#f2f0eb'),
+    ebony = new T.Color('#14161d'),
     accent = new T.Color('#ed2462');
+
+  const bedWidth = RIGHT_EDGE - LEFT_EDGE; // 52 white keys
+  const bedCenter = (LEFT_EDGE + RIGHT_EDGE) / 2; // 17
+
+  // Opaque dark keybed strictly underneath the keys (no cabinet frame/borders),
+  // leaving the canvas transparent above y = length for overhanging fingers.
+  const keybedGeom = new T.PlaneGeometry(bedWidth, length + 0.08);
+  const keybedMat = new T.MeshStandardMaterial({
+    color: 0x0b0d13,
+    roughness: 0.92,
+    metalness: 0.05
+  });
+  const keybed = new T.Mesh(keybedGeom, keybedMat);
+  keybed.position.set(bedCenter, (length + 0.04) / 2, -0.68);
+  keybed.receiveShadow = true;
+  scene.add(keybed);
+
   const keys = centers.map((x, i) => {
     const black = Number.isInteger(x);
     const left = blackAt.has(x - 0.5),
       right = blackAt.has(x + 0.5);
     const id = [black, left, right].join('/');
     if (!geometries.has(id)) geometries.set(id, body(black, left, right));
-    const material = new T.MeshStandardMaterial({
+    const material = new T.MeshPhysicalMaterial({
       color: black ? ebony : ivory,
-      roughness: black ? 0.42 : 0.54
+      roughness: black ? 0.22 : 0.24,
+      metalness: black ? 0.04 : 0,
+      clearcoat: black ? 0.68 : 0.48,
+      clearcoatRoughness: black ? 0.12 : 0.18,
+      envMapIntensity: black ? 1.1 : 0.78
     });
     const mesh = new T.Mesh(geometries.get(id), material);
     mesh.position.set(x, 0, black ? blackHeight : 0);
@@ -62,11 +90,11 @@ export function createKeyboard(scene: T.Scene) {
     scene.add(mesh);
     return { mesh, black, events: [] as MidiNote[] };
   });
-  const heights = new Float64Array(61);
+  const heights = new Float64Array(KEY_COUNT);
   return {
     prepare(notes: MidiNote[]) {
       for (const key of keys) key.events.length = 0;
-      for (const n of notes) keys[n.Key - 36]?.events.push(n);
+      for (const n of notes) keys[n.Key - MIN_KEY]?.events.push(n);
     },
     update(t: number, pressed: Set<number>) {
       keys.forEach(({ events, black, mesh }, i) => {
@@ -89,7 +117,7 @@ export function createKeyboard(scene: T.Scene) {
         }
         if (
           !amount &&
-          pressed.has(i + 36) &&
+          pressed.has(i + MIN_KEY) &&
           (!l || t - events[l - 1].TimeMs > events[l - 1].DurationMs * 1.67 + 100)
         )
           amount = 1;
@@ -101,10 +129,11 @@ export function createKeyboard(scene: T.Scene) {
     // Conservative upper surface across a triangle's footprint. Also check
     // the neighbouring raised key when a finger straddles the edge.
     floor(x0: number, x1: number, y1: number) {
-      if (y1 < 0 || x1 < 0 || x0 >= 36) return -Infinity;
+      if (y1 < 0 || x1 < LEFT_EDGE || x0 >= RIGHT_EDGE) return -Infinity;
       let z = -Infinity;
-      for (let i = Math.max(0, Math.floor(x0)); i <= Math.min(35, Math.floor(x1)); i++)
-        z = Math.max(z, heights[whiteAt[i]]);
+      const i0 = Math.max(0, Math.floor(x0 - LEFT_EDGE));
+      const i1 = Math.min(whiteAt.length - 1, Math.floor(x1 - LEFT_EDGE));
+      for (let i = i0; i <= i1; i++) z = Math.max(z, heights[whiteAt[i]]);
       if (y1 >= front - 0.026) {
         for (let b = Math.ceil(x0 - half); b <= x1 + half; b++) {
           const idx = blackAt.get(b);
@@ -116,6 +145,8 @@ export function createKeyboard(scene: T.Scene) {
     dispose() {
       geometries.forEach((g) => g.dispose());
       keys.forEach((k) => k.mesh.material.dispose());
+      keybedGeom.dispose();
+      keybedMat.dispose();
     }
   };
 }

@@ -39,8 +39,18 @@ export interface AudioElement extends HTMLAudioElement {
   volume: number;
 }
 
-// Constants
-export const N_WHITE_KEYS = 36;
+// Constants — Full 88-key piano (A0 = MIDI 21 to C8 = MIDI 108)
+export const MIN_MIDI_KEY = 21;
+export const MAX_MIDI_KEY = 108;
+export const N_KEYS = 88;
+export const N_WHITE_KEYS = 52;
+// Edge-to-edge keyboard with no side border
+export const CHEEK_MARGIN_KEYS = 0;
+// Vertical viewport layout ratios (keyboard flush with bottom of screen)
+export const PIANO_BOTTOM_RATIO = 0;
+export const KEYBOARD_HEIGHT_RATIO = 0.24;
+export const PIANO_TOP_RATIO = 1 - PIANO_BOTTOM_RATIO - KEYBOARD_HEIGHT_RATIO; // 0.76 from top
+
 export const BG_COLOR = '#0000004a';
 export const BLACK = '#000';
 export const WHITE = '#FFF';
@@ -62,70 +72,17 @@ export const MIN_VEL = 66;
 export const MAX_VEL = 127;
 export const VOLUME_DECAY_SPEED = 0.035;
 
-// Mapping objects
-export const midiKeyToNote: Record<number, string> = {
-  36: 'C2',
-  37: 'C2#',
-  38: 'D2',
-  39: 'D2#',
-  40: 'E2',
-  41: 'F2',
-  42: 'F2#',
-  43: 'G2',
-  44: 'G2#',
-  45: 'A2',
-  46: 'A2#',
-  47: 'B2',
-  48: 'C3',
-  49: 'C3#',
-  50: 'D3',
-  51: 'D3#',
-  52: 'E3',
-  53: 'F3',
-  54: 'F3#',
-  55: 'G3',
-  56: 'G3#',
-  57: 'A3',
-  58: 'A3#',
-  59: 'B3',
-  60: 'C4',
-  61: 'C4#',
-  62: 'D4',
-  63: 'D4#',
-  64: 'E4',
-  65: 'F4',
-  66: 'F4#',
-  67: 'G4',
-  68: 'G4#',
-  69: 'A4',
-  70: 'A4#',
-  71: 'B4',
-  72: 'C5',
-  73: 'C5#',
-  74: 'D5',
-  75: 'D5#',
-  76: 'E5',
-  77: 'F5',
-  78: 'F5#',
-  79: 'G5',
-  80: 'G5#',
-  81: 'A5',
-  82: 'A5#',
-  83: 'B5',
-  84: 'C6',
-  85: 'C6#',
-  86: 'D6',
-  87: 'D6#',
-  88: 'E6',
-  89: 'F6',
-  90: 'F6#',
-  91: 'G6',
-  92: 'G6#',
-  93: 'A6',
-  94: 'A6#',
-  95: 'B6',
-  96: 'C7'
-};
+// Full 88-key MIDI-to-note mapping (A0 = 21 through C8 = 108)
+const PITCH_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+export const midiKeyToNote: Record<number, string> = Object.fromEntries(
+  Array.from({ length: N_KEYS }, (_, i) => {
+    const midi = MIN_MIDI_KEY + i;
+    const octave = Math.floor(midi / 12) - 1;
+    const pc = PITCH_NAMES[midi % 12];
+    const label = pc.length === 2 ? `${pc[0]}${octave}#` : `${pc}${octave}`;
+    return [midi, label];
+  })
+);
 
 export const noteToKeyboard: Record<string, string> = {
   C7: 'm',

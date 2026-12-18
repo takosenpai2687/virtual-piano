@@ -4,12 +4,12 @@
     ref="surface"
     aria-hidden="true"
     class="fixed bottom-0 left-0 pointer-events-none z-20 w-full"
-    style="height: 27%"
+    style="height: 42%"
   />
   <div
     v-if="ready && enabled && !visible && !mobile"
     class="fixed bottom-0 left-0 w-full pointer-events-none z-20 font-semibold text-center"
-    style="height: 27%; font-size: min(1.05vw, 2.1vh)"
+    style="height: 24%; font-size: min(0.75vw, 1.6vh)"
   >
     <span
       v-for="key in keys"
@@ -17,12 +17,14 @@
       class="absolute"
       :style="{
         left: key.x + key.width / 2 + 'px',
-        top: key.isBlack ? '28%' : '74%',
+        top: key.isBlack ? '24%' : '72%',
         color: key.isBlack ? 'white' : '#323542',
         transform: 'translateX(-50%)'
       }"
     >
-      {{ key.text }}<br />{{ key.isBlack ? '↑' : midiKeyToNote[key.index + 36][0] }}
+      <template v-if="key.text">
+        {{ key.text }}<br />{{ key.isBlack ? '↑' : midiKeyToNote[key.index + MIN_MIDI_KEY][0] }}
+      </template>
     </span>
   </div>
   <button
@@ -44,7 +46,7 @@
 </template>
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch, computed, toRaw } from 'vue';
-import { midiKeyToNote, type KeyboardRect, type MidiNote } from '../types/piano';
+import { MIN_MIDI_KEY, midiKeyToNote, type KeyboardRect, type MidiNote } from '../types/piano';
 import type { createStage } from '../performance/stage';
 const props = defineProps<{
   notes: MidiNote[];

@@ -1,24 +1,25 @@
 # Virtual Piano
 
-Play a 61-key piano in your browser or open a MIDI file and watch two animated hands perform it. Slow down a run, pause on a chord, or click an earlier point on the timeline to see how the fingers prepare for the next notes.
+Play a full 88-key concert grand piano in your browser or open a MIDI file and watch two animated hands perform it. Slow down a run, pause on a chord, or click an earlier point on the timeline to see how the fingers prepare for the next notes.
 
 [Play in the browser](https://tako-piano.netlify.app/) · [Watch the hands in motion](screenshots/unravel-hands.mp4) · [Run locally](#run-locally)
 
-![Eight notes sounding together in Unravel. Three left-hand fingers play a G minor chord while all five right-hand fingers span an octave on the 3D keyboard.](screenshots/unravel-eight-note-chord.png)
+![Right-hand B♭ octave in Unravel. The left hand voices an A3–D4–F4 triad while the right hand spans B♭4–B♭5 across the black keys on the 3D keyboard.](screenshots/unravel-right-octave.png)
 
-**Unravel · Animenz arrangement · 1:57.500**
+**Unravel · Animenz arrangement · 3:29.091**
 
-Follow the three falling notes on the left down to G3, B♭3 and D4. On the right, the thumb and little finger stretch from G5 to G6. Inside that octave, the index finger plays A5 near the front of the keyboard while the middle finger reaches farther in for B♭5. The ring finger takes D6.
+Follow the falling notes down to both hands: the left hand voices an A3–D4–F4 triad, while the right hand stretches across a B♭4–B♭5 black-key octave. The right thumb lands near the front edge of the lower black key, the little finger reaches deeper onto the upper black key, and the three idle inner fingers arch naturally above the keyboard.
 
 ## Watch the fingering change
 
 Choose **Unravel - Animenz**, turn on **3D · Hands** in the upper left, and cycle the speed to **0.5×**. Click the progress bar just before one of these passages and press **Space** to pause.
 
-| Time                                                 | What to watch                                                                                                                                  |
-| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| [0:31.136](screenshots/unravel-bass.png)             | The left hand repeats G2–D3–G3 while the right holds four notes. The right thumb takes A3, below middle C.                                     |
-| [1:49.091](screenshots/unravel-black-octave.png)     | The right wrist moves forward for a B♭ octave. The thumb lands just past the front edge of the black key and the little finger reaches deeper. |
-| [1:57.500](screenshots/unravel-eight-note-chord.png) | All five right-hand fingers play at once. Watch the hand keep its octave span as the eight-note chord repeats.                                 |
+| Time                                                 | What to watch                                                                                                                                           |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [0:31.136](screenshots/unravel-bass.png)             | The left hand repeats G2–D3–G3 while the right holds four notes. The right thumb takes A3, below middle C.                                              |
+| [1:49.091](screenshots/unravel-black-octave.png)     | The right wrist moves forward for a B♭ octave. The thumb lands just past the front edge of the black key and the little finger reaches deeper.          |
+| [3:29.091](screenshots/unravel-right-octave.png)     | The left hand voices an A3–D4–F4 triad while the right hand spans a B♭4–B♭5 black-key octave, with the arched inner fingers extending above the keybed. |
+| [1:57.500](screenshots/unravel-eight-note-chord.png) | All five right-hand fingers play at once. Watch the hand keep its octave span as the eight-note chord repeats.                                          |
 
 ### How the hands work
 

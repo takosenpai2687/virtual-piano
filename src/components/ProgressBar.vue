@@ -1,7 +1,7 @@
 <template>
   <div
     class="fixed w-full cursor-pointer z-40 group transition-all"
-    style="height: 2rem; bottom: 28%"
+    style="height: 2rem; bottom: 25.5%"
     @click="handleClick"
     @mousemove="handleHover"
     @mouseleave="handleLeave"

@@ -1,6 +1,6 @@
 import { ref, type Ref } from 'vue';
 import { PianoEngine, toneAudio } from '@/services/pianoEngine';
-import type { KeyboardRect } from '@/types/piano';
+import { MIN_MIDI_KEY, type KeyboardRect } from '@/types/piano';
 
 /**
  * Composable for handling keyboard, mouse, and touch interactions with the piano
@@ -36,7 +36,7 @@ export function useKeyboardInteraction(
     );
 
     if (blackKey) {
-      midiKey = blackKey.index + 36;
+      midiKey = blackKey.index + MIN_MIDI_KEY;
     } else {
       midiKey = engine.resolveKeyByMouse(x, y, keyboardRects.value);
     }
@@ -79,7 +79,7 @@ export function useKeyboardInteraction(
     );
 
     if (blackKey) {
-      midiKey = blackKey.index + 36;
+      midiKey = blackKey.index + MIN_MIDI_KEY;
     } else {
       midiKey = engine.resolveKeyByMouse(x, y, keyboardRects.value);
     }
