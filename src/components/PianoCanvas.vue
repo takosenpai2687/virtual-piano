@@ -1252,6 +1252,7 @@ onMounted(async () => {
   canvasWidth.value && canvasHeight.value; // Touch refs to create reactive dependency
   window.addEventListener('resize', resizeWatcher);
 
+  await hands.value?.waitReady();
   update();
   requestAnimationFrame(() => bootStep(100, 'Ready'));
 });

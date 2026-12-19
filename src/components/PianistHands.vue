@@ -1,13 +1,13 @@
 <template>
   <canvas
-    v-show="enabled && ready"
+    v-show="enabled && rendered"
     ref="surface"
     aria-hidden="true"
     class="fixed bottom-0 left-0 pointer-events-none z-20 w-full"
     style="height: 42%"
   />
   <div
-    v-if="ready && enabled && !visible && !mobile"
+    v-if="rendered && enabled && !visible && !mobile"
     class="fixed bottom-0 left-0 w-full pointer-events-none z-20 font-semibold text-center"
     style="height: 24%; font-size: min(0.75vw, 1.6vh)"
   >
@@ -58,10 +58,11 @@ const props = defineProps<{
 const surface = ref<HTMLCanvasElement>();
 const enabled = ref(localStorage.getItem('pianistHands') !== 'off');
 const ready = ref(false),
+  rendered = ref(false),
   failed = ref(false);
 const visible = computed(() => enabled.value && (props.playing || props.time > 0));
 let stage: Awaited<ReturnType<typeof createStage>> | undefined;
-let loading = false;
+let loading: Promise<void> | undefined;
 function toggle() {
   enabled.value = !enabled.value;
   localStorage.setItem('pianistHands', enabled.value ? 'on' : 'off');
@@ -69,26 +70,32 @@ function toggle() {
 function prepare() {
   stage?.prepare(toRaw(props.notes));
 }
-async function start() {
-  if (!surface.value || !enabled.value || loading || stage) return;
-  loading = true;
-  try {
-    const { createStage } = await import('../performance/stage');
-    if (!surface.value) return;
-    const s = await createStage(surface.value);
-    if (!surface.value) {
-      s.dispose();
-      return;
+function start() {
+  if (!surface.value || !enabled.value || stage) return Promise.resolve();
+  if (loading) return loading;
+  loading = (async () => {
+    try {
+      const { createStage } = await import('../performance/stage');
+      if (!surface.value) return;
+      const s = await createStage(surface.value);
+      if (!surface.value) {
+        s.dispose();
+        return;
+      }
+      stage = s;
+      prepare();
+      ready.value = true;
+    } catch (e) {
+      failed.value = true;
+      console.warn('Hands unavailable', e);
+    } finally {
+      loading = undefined;
     }
-    stage = s;
-    prepare();
-    ready.value = true;
-  } catch (e) {
-    failed.value = true;
-    console.warn('Hands unavailable', e);
-  } finally {
-    loading = false;
-  }
+  })();
+  return loading;
+}
+function waitReady() {
+  return start();
 }
 let last = -1,
   w = 0,
@@ -111,18 +118,20 @@ function draw(t: number, width: number, height: number, pressed: Set<number>) {
   previousVisible = visible.value;
   try {
     stage.render(t, width, height, pressed, visible.value, props.playing);
+    rendered.value = true;
     last = t;
     w = width;
     h = height;
     return true;
   } catch (error) {
     ready.value = false;
+    rendered.value = false;
     failed.value = true;
     console.warn('Falling back to canvas', error);
     return false;
   }
 }
-defineExpose({ draw });
+defineExpose({ draw, waitReady });
 watch(enabled, () => {
   last = -1;
   start();
