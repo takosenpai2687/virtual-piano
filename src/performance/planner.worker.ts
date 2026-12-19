@@ -8,11 +8,14 @@ import { refinePlan } from './feedback';
 
 // No renderer or GPU context. The worker runs the same CPU skinning and
 // key travel as playback and returns only accepted local changes.
-self.onmessage = async ({ data }: MessageEvent<{ plan: Plan; notes: MidiNote[] }>) => {
+self.onmessage = async ({
+  data
+}: MessageEvent<{ plan: Plan; notes: MidiNote[]; modelUrl?: string }>) => {
   const scene = new Scene();
   const keyboard = createKeyboard(scene);
   try {
-    const asset = await new GLTFLoader().loadAsync('/pianist.glb');
+    const modelUrl = data.modelUrl ?? new URL('/pianist.glb', self.location.origin).href;
+    const asset = await new GLTFLoader().loadAsync(modelUrl);
     const rig = createRig(scene, asset.scene);
     try {
       keyboard.prepare(data.notes);

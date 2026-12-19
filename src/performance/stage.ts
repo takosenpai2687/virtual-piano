@@ -115,6 +115,7 @@ export async function createStage(canvas: HTMLCanvasElement) {
       // Vue may wrap individual MIDI events. Copy just the scalar fields.
       job.postMessage({
         plan,
+        modelUrl: new URL('/pianist.glb', window.location.href).href,
         notes: notes.map(({ Key, TimeMs, DurationMs, Vel }) => ({ Key, TimeMs, DurationMs, Vel }))
       });
     } catch (err) {
