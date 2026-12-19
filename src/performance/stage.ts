@@ -5,6 +5,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { createStudio } from './studio';
 import { planHands, sampleHands } from './plan';
 import { applyEdit, type Pair } from './feedback';
+import plannerWorkerUrl from './planner.worker?worker&url';
 import { KEYBOARD_HEIGHT_RATIO, PIANO_BOTTOM_RATIO, type MidiNote } from '../types/piano';
 
 // Full 88-key flush-bottom framing with a true overhead PerspectiveCamera:
@@ -76,25 +77,39 @@ export async function createStage(canvas: HTMLCanvasElement) {
 
   let plan: ReturnType<typeof planHands> = [[], []];
   let worker: Worker | undefined;
+  let workerBlobUrl: string | undefined;
   let edits: { pair: Pair; t: number }[] = [];
-  function prepareFeedback(notes: MidiNote[]) {
+  function stopWorker() {
     worker?.terminate();
     worker = undefined;
+    if (workerBlobUrl) {
+      URL.revokeObjectURL(workerBlobUrl);
+      workerBlobUrl = undefined;
+    }
+  }
+  function prepareFeedback(notes: MidiNote[]) {
+    stopWorker();
     edits = [];
     if (!notes.length || typeof Worker === 'undefined') return;
     try {
-      const job = new Worker(new URL('./planner.worker.ts', import.meta.url), { type: 'module' });
+      const workerUrl = new URL(plannerWorkerUrl, window.location.href);
+      // Browsers reject cross-origin Worker scripts (including 302 redirects
+      // from /assets/* to Aliyun OSS). Loading via a same-origin module Blob
+      // lets the ES import follow CORS redirects cleanly.
+      workerBlobUrl = URL.createObjectURL(
+        new Blob([`import ${JSON.stringify(workerUrl.href)};`], { type: 'text/javascript' })
+      );
+      const job = new Worker(workerBlobUrl, { type: 'module' });
       worker = job;
       job.onmessage = ({ data }) => {
         if (disposed || worker !== job) return;
         if (data.done) {
-          job.terminate();
-          worker = undefined;
+          stopWorker();
         } else edits.push(data);
       };
       job.onerror = () => {
-        job.terminate();
-        if (worker === job) worker = undefined;
+        if (worker === job) stopWorker();
+        else job.terminate();
         console.warn('Hand refinement unavailable. Using the initial fingering.');
       };
       // Vue may wrap individual MIDI events. Copy just the scalar fields.
@@ -103,8 +118,7 @@ export async function createStage(canvas: HTMLCanvasElement) {
         notes: notes.map(({ Key, TimeMs, DurationMs, Vel }) => ({ Key, TimeMs, DurationMs, Vel }))
       });
     } catch (err) {
-      worker?.terminate();
-      worker = undefined;
+      stopWorker();
       console.warn('Could not start hand refinement', err);
     }
   }
@@ -151,7 +165,7 @@ export async function createStage(canvas: HTMLCanvasElement) {
     },
     dispose() {
       disposed = true;
-      worker?.terminate();
+      stopWorker();
       rig?.dispose();
       keyboard.dispose();
       studio.dispose();
