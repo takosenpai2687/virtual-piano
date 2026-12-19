@@ -128,6 +128,9 @@ export function createKeyboard(scene: T.Scene) {
         mesh.material.emissive.copy(accent).multiplyScalar(amount * 0.36);
       });
     },
+    top(key: number) {
+      return heights[key - MIN_KEY];
+    },
     // Conservative upper surface across a triangle's footprint. Also check
     // the neighbouring raised key when a finger straddles the edge.
     floor(x0: number, x1: number, y1: number) {

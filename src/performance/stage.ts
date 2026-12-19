@@ -4,6 +4,7 @@ import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { planHands, sampleHands } from './plan';
+import { applyEdit, type Pair } from './feedback';
 import { KEYBOARD_HEIGHT_RATIO, PIANO_BOTTOM_RATIO, type MidiNote } from '../types/piano';
 
 // Full 88-key flush-bottom framing with a true overhead PerspectiveCamera:
@@ -123,14 +124,58 @@ export async function createStage(canvas: HTMLCanvasElement) {
   scene.add(sky, sun, rim, stageGlow, bounce);
 
   let plan: ReturnType<typeof planHands> = [[], []];
+  let worker: Worker | undefined;
+  let edits: { pair: Pair; t: number }[] = [];
+  function prepareFeedback(notes: MidiNote[]) {
+    worker?.terminate();
+    worker = undefined;
+    edits = [];
+    if (!notes.length || typeof Worker === 'undefined') return;
+    try {
+      const job = new Worker(new URL('./planner.worker.ts', import.meta.url), { type: 'module' });
+      worker = job;
+      job.onmessage = ({ data }) => {
+        if (disposed || worker !== job) return;
+        if (data.done) {
+          job.terminate();
+          worker = undefined;
+        } else edits.push(data);
+      };
+      job.onerror = () => {
+        job.terminate();
+        if (worker === job) worker = undefined;
+        console.warn('Hand refinement unavailable. Using the initial fingering.');
+      };
+      // Vue may wrap individual MIDI events. Copy just the scalar fields.
+      job.postMessage({
+        plan,
+        notes: notes.map(({ Key, TimeMs, DurationMs, Vel }) => ({ Key, TimeMs, DurationMs, Vel }))
+      });
+    } catch (err) {
+      worker?.terminate();
+      worker = undefined;
+      console.warn('Could not start hand refinement', err);
+    }
+  }
   let width = 0,
     height = 0;
   return {
     prepare(notes: MidiNote[]) {
       plan = planHands(notes);
       keyboard.prepare(notes);
+      prepareFeedback(notes);
     },
-    render(t: number, w: number, h: number, pressed: Set<number>, showHands: boolean) {
+    hasUpdates() {
+      return edits.length > 0;
+    },
+    render(
+      t: number,
+      w: number,
+      h: number,
+      pressed: Set<number>,
+      showHands: boolean,
+      playing: boolean
+    ) {
       if (w !== width || h !== height) {
         width = w;
         height = h;
@@ -138,6 +183,14 @@ export async function createStage(canvas: HTMLCanvasElement) {
         renderer.setSize(w, Math.round(h * STAGE_RATIO), false);
         updateCameraFrustum();
       }
+      // Do not replace the current gesture under a moving hand.
+      // An edit near the playhead must not delay all future chords.
+      if (edits.length)
+        edits = edits.filter((edit) => {
+          if (playing && showHands && Math.abs(edit.t - t) <= 650) return true;
+          applyEdit(plan, edit.pair, edit.t);
+          return false;
+        });
       keyboard.update(showHands ? t : -Infinity, pressed);
       rig?.visible(showHands);
       if (!showHands || !rig) {
@@ -149,6 +202,7 @@ export async function createStage(canvas: HTMLCanvasElement) {
     },
     dispose() {
       disposed = true;
+      worker?.terminate();
       rig?.dispose();
       keyboard.dispose();
       sun.shadow.dispose();

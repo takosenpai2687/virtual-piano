@@ -330,7 +330,7 @@ export function createRig(scene: T.Scene, asset: T.Group) {
         const contact = calibrated * T.MathUtils.smoothstep(Math.max(...pose.fingers), 0, 0.93);
         const arch = (1 - calibrated) * (1 - pose.wide / 4);
         const impact = Math.max(...pose.fingers);
-        const black = pose.targets.map((key, f) =>
+        const black = pose.contacts.map((key, f) =>
           key !== null && Number.isInteger(keyCenter(key)) ? pose.fingers[f] * (1 - contact) : 0
         );
         wrist.quaternion.copy(rest);
@@ -361,7 +361,8 @@ export function createRig(scene: T.Scene, asset: T.Group) {
             rise * 2.2 * (1 - contact),
           mix(2.73 - 0.48 * extension + 0.4 * arch, (v) => v.z) +
             rise * 6.2 * (1 - contact) +
-            pose.lift * 0.4
+            pose.lift * 0.4 -
+            pose.drop
         );
         fingers.forEach(({ base, mid, tip, restTip, q, p }, f) => {
           let curl =
@@ -385,7 +386,9 @@ export function createRig(scene: T.Scene, asset: T.Group) {
           base.rotateX(mix(curl, (v) => v.joints[f][1]));
           mid.quaternion.copy(p);
           mid.rotateX(
-            mix(bend, (v) => v.joints[f][2]) - black[f] * [0, 0.36, 0.12, 0.1, 0.16][f] * arch
+            mix(bend, (v) => v.joints[f][2]) +
+              pose.flex[f] -
+              black[f] * [0, 0.36, 0.12, 0.1, 0.16][f] * arch
           );
           tip.quaternion.copy(restTip);
           tip.rotateX(mix(dip, (v) => v.joints[f][3]));
@@ -400,7 +403,7 @@ export function createRig(scene: T.Scene, asset: T.Group) {
           fingers.forEach(({ base, mid }, f) => {
             // Correct lateral pad error in local space. Limit abduction
             // at each iteration and preserve calibrated contact angles.
-            const key = pose.targets[f];
+            const key = pose.contacts[f];
             if (!refine && key !== null && Number.isFinite(padX[f])) {
               const error = dir * (padX[f] - keyCenter(key));
               const turn = T.MathUtils.clamp(error * 0.31, -0.09, 0.09);
@@ -420,10 +423,15 @@ export function createRig(scene: T.Scene, asset: T.Group) {
       // the entire wrist. A missed stroke is preferable to clipping.
       const check = hands.map((hand) => hand.probe(keyboard, true));
       const overlap = Math.max(0, check[0].high - check[1].low + 0.035);
-      hands.forEach(({ root, dir, probe }, i) => {
+      return hands.map(({ root, dir, probe }, i) => {
         root.position.x += (dir * overlap) / 2;
         const safe = overlap > 0 ? probe(keyboard, true) : check[i];
-        root.position.z += Math.max(0, 0.008 - safe.min);
+        const lift = Math.max(0, 0.008 - safe.min);
+        root.position.z += lift;
+        // Reuse the final full scan for planning. Its pad arrays are valid
+        // until the next probe. The remaining correction is a pure translation.
+        for (let f = 0; f < 5; f++) safe.padZ[f] += lift;
+        return safe;
       });
     },
     measure(keyboard: ReturnType<typeof createKeyboard>) {

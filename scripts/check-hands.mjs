@@ -6,7 +6,8 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MidiConverter } from '../src/services/midiConverter.ts';
 import { keyCenter, planHands, sampleHands, clearance } from '../src/performance/plan.ts';
 import { createRig } from '../src/performance/rig.ts';
-import { createKeyboard } from '../src/performance/keyboard.ts';
+import { applyEdit, refinePlan } from '../src/performance/feedback.ts';
+import { MIN_KEY, KEY_COUNT, createKeyboard } from '../src/performance/keyboard.ts';
 
 function file(name) {
   const bytes = fs.readFileSync('public/' + name);
@@ -17,6 +18,9 @@ const keyboard = createKeyboard(scene);
 const { scene: asset } = await new GLTFLoader().parseAsync(file('pianist.glb'), '');
 const rig = createRig(scene, asset);
 const pressed = new Set();
+const inRange = process.argv.includes('--legacy-range')
+  ? (key) => key >= 36 && key <= 96
+  : (key) => key >= MIN_KEY && key < MIN_KEY + KEY_COUNT;
 assert.equal(keyCenter(36), 0.5);
 assert.equal(keyCenter(96), 35.5);
 assert.equal(keyCenter(37), 1);
@@ -56,7 +60,7 @@ for (const top of [84, 86, 88]) {
 }
 // Check the deformed fingertip skin, not just the number of planned attacks.
 // The black keys are raised, so an X match alone can be a false positive.
-function checkVoicing(t, plan, expected) {
+function checkVoicing(t, plan, expected, maxGap = 0.05) {
   keyboard.update(t, pressed);
   const poses = sampleHands(plan, t);
   rig.pose(poses, keyboard);
@@ -87,7 +91,7 @@ function checkVoicing(t, plan, expected) {
       assert(Math.abs(v.x - x) < (black ? 0.26 : 0.4), msg);
       assert(black ? v.y > 2.9 : v.y > 0 && v.y < 2.8, msg);
       const gap = v.z - keyboard.floor(v.x, v.x, v.y);
-      assert(gap >= 0 && gap < 0.05, msg);
+      assert(gap >= 0 && gap < maxGap, msg);
     });
   });
 }
@@ -145,6 +149,46 @@ for (const base of [37, 39, 42, 44, 46]) {
     [base + 36, null, null, null, base + 48]
   ]);
 }
+// A sustained key must survive an intervening attack by another finger.
+// The shorter note must release independently, even before the next hand move.
+const sustained = planHands(
+  [
+    [0, 72, 1000],
+    [0, 76, 260],
+    [300, 77, 260]
+  ].map(([TimeMs, Key, DurationMs]) => ({ TimeMs, Key, DurationMs, Vel: 90 }))
+);
+function downAt(t) {
+  return sampleHands(sustained, t)
+    .flatMap((p) => p.contacts.filter((k, f) => k !== null && p.fingers[f] > 0.8))
+    .sort();
+}
+assert.deepEqual(downAt(450), [72, 77]);
+assert.deepEqual(downAt(800), [72]);
+assert.deepEqual(downAt(1200), []);
+for (const root of [0, 2, 4, 7, 9])
+  for (const direction of [1, -1])
+    for (const dt of [150, 400]) {
+      const scale = [0, 2, 4, 5, 7, 9, 11, 12];
+      if (direction < 0) scale.reverse();
+      const notes = scale.flatMap((k, i) =>
+        [36, 60].map((b) => ({
+          Key: b + root + k,
+          TimeMs: 500 + i * dt,
+          DurationMs: dt - 5,
+          Vel: 90
+        }))
+      );
+      const hands = planHands(notes);
+      hands.forEach((path, h) => {
+        const ref = h ? '12312345' : '54321321';
+        assert.equal(
+          path.map((p) => p.keys.findIndex(Boolean) + 1).join(''),
+          direction === 1 ? ref : [...ref].reverse().join('')
+        );
+      });
+    }
+
 let blackPads = 0,
   landed = 0;
 let outside = 0,
@@ -159,7 +203,19 @@ for (const song of fs.readdirSync('public').filter((n) => n.endsWith('.mid'))) {
   const notes = await MidiConverter.parseMidiFile(file(song));
   const plan = planHands(notes);
   keyboard.prepare(notes);
+  if (!process.argv.includes('--base')) {
+    const replay = structuredClone(plan);
+    const stats = refinePlan(plan, notes, rig, keyboard, (pair, t) =>
+      applyEdit(replay, structuredClone(pair), t)
+    );
+    assert.deepEqual(replay, plan, 'Worker edits must reproduce the validated plan for ' + song);
+    if (song.startsWith('Unravel')) assert(stats.refingered > 0 && stats.redistributed > 0);
+  }
   if (song.startsWith('Unravel')) {
+    // Previously an eleventh in one hand. Without geometry feedback the
+    // new split alone still leaves D5 and F5 hovering above the keys.
+    if (!process.argv.includes('--base'))
+      checkVoicing(197727, plan, [[65], [74, 77, null, 82]], 0.08);
     for (const t of [108636, 109091, 109145, 109204, 109240, 110909])
       checkVoicing(t, plan, [[], [82, null, null, null, 94]]);
     for (const t of [117500, 117841, 118182])
@@ -174,7 +230,7 @@ for (const song of fs.readdirSync('public').filter((n) => n.endsWith('.mid'))) {
       ]);
   }
   total += notes.length;
-  outside += notes.filter((n) => n.Key < 36 || n.Key > 96).length;
+  outside += notes.filter((n) => !inRange(n.Key)).length;
   hits += checkCoverage(notes, plan);
   let prev = sampleHands(plan, 0);
   let closest = Infinity,
@@ -209,7 +265,7 @@ for (const song of fs.readdirSync('public').filter((n) => n.endsWith('.mid'))) {
       poses.forEach((pose, side) => {
         if (pose.proximity !== 0) return;
         pose.targets.forEach((key, f) => {
-          if (key === null || key < 36 || key > 96) return;
+          if (key === null || !inRange(key)) return;
           pads++;
           const x = keyCenter(key);
           const error = Math.abs([l, r][side].padX[f] - x);

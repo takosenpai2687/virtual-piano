@@ -103,13 +103,14 @@ function draw(t: number, width: number, height: number, pressed: Set<number>) {
     w === width &&
     h === height &&
     previousKeys === keyState &&
-    previousVisible === visible.value
+    previousVisible === visible.value &&
+    (props.playing || !stage.hasUpdates())
   )
     return true;
   previousKeys = keyState;
   previousVisible = visible.value;
   try {
-    stage.render(t, width, height, pressed, visible.value);
+    stage.render(t, width, height, pressed, visible.value, props.playing);
     last = t;
     w = width;
     h = height;

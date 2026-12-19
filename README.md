@@ -34,7 +34,7 @@ Play a full **88-key 3D concert piano** in your browser or load any MIDI file to
 
 ## MIDI-to-Fingering Algorithm
 
-Raw MIDI only specifies _(time, pitch, duration, velocity)_ — never which hand or finger played each note. The [planner](src/performance/plan.ts) turns arbitrary MIDI streams into playable two-hand trajectories via a 5-stage pipeline:
+The [planner](src/performance/plan.ts) infers one possible fingering from MIDI note events. A background worker tests difficult chords against the same 3D hand model used for playback.
 
 ```mermaid
 flowchart LR
@@ -42,12 +42,13 @@ flowchart LR
   B --> C["Deduplicated Beam Search<br/>(Pose + Pedagogy Cost)"]
   C --> D["Voicing Blend &<br/>Wrist Trajectory"]
   D --> E["Skinned Mesh Contact<br/>& Collision Solver"]
+  E -->|Revise fingering or split| C
   E --> F["Three.js PBR Hands<br/>+ WebGL2 Fluid FX"]
 ```
 
 ### 1. Hand-Pose & Melodic Ergonomics Objective
 
-For each simultaneous note group at time $t$, the solver evaluates candidate left/right splits and order-preserving finger assignments $\mathcal{D} \subseteq \lbrace 1, 2, 3, 4, 5 \rbrace$ across five hand-span widths $w \in \lbrace 0, \dots, 4 \rbrace$. Each single-hand candidate minimizes:
+For each simultaneous note group at time $t$, the solver evaluates candidate left/right splits and order-preserving finger assignments $\mathcal{D} \subseteq \lbrace 1, 2, 3, 4, 5 \rbrace$ across five hand-span widths $w \in \lbrace 0, \dots, 4 \rbrace$. The main terms in the single-hand cost are
 
 $$
 J_{\text{pose}}(h, p) = \sum_{f \in \mathcal{D}} \Big( 8 \delta_f^2 + 24 \max(0, \delta_f - 0.48)^2 + w_{\text{edge}}(f) \Big) + 0.22 \Delta x + \left(\frac{\Delta x}{1.8 + 0.013 \Delta t}\right)^2 + J_{\text{trans}}
@@ -55,14 +56,11 @@ $$
 
 where $\delta_f$ is the horizontal finger-pad offset error (in white-key widths), $\Delta x = |x_t - x_{t-1}|$ is wrist travel over interval $\Delta t$ (ms), and $w_{\text{edge}}(f)$ discourages awkward isolated thumb/pinky black-key landings while still allowing wide-interval anchors.
 
-The melodic transition term $J_{\text{trans}}$ encodes piano pedagogy over connected phrases with $\Delta t < 450\text{ ms}$ and urgency $u = \mathrm{clamp}(1 - \Delta t / 450)$:
+[Phrase analysis](src/performance/phrases.ts) follows ascending and descending lines through scales and arpeggios. It scores thumb pivots, finger spacing and the end of each run. Each finger tracks its own note release. A held note can continue through the next attack when the new position still permits it.
 
-- Penalizes repeating the **same finger on different adjacent pitches** ($+3.2u$ stepwise, $+2.4u$ mid-span).
-- Enforces **monotonic finger order** while permitting **thumb-under** ($f_t = 1$ ascending) and **cross-over-thumb** ($f_{t-1} = 1$ descending), heavily penalizing non-thumb crossings ($+2.8u$).
+### 2. Adaptive search
 
-### 2. Multi-Step Deduplicated Beam Search
-
-Rather than greedy 1-step assignment, the planner maintains a beam of width $B = 6$ across phrases (deduplicated by a packed 22-bit state signature of left/right finger masks and quantized wrist positions) minimizing cumulative two-hand cost:
+The planner keeps up to six paths in ordinary passages and up to 32 for runs, dense chords, wide intervals and fast changes. It scores both hands together and traces the selected path back through the phrase.
 
 $$
 C(s_t) = C(s_{t-1}) + J_L + J_R + \lambda_{\text{sep}} \max\Big(0, c(w_L) + c(w_R) - (x_R - x_L)\Big) + c_{\text{split}}
@@ -72,19 +70,19 @@ where $c(w) = 3.43 + 0.405 w$ is the thumb-side hand clearance bound and $c_{\te
 
 ### 3. Mesh-Level Contact Verification
 
-At runtime, [contact.ts](src/performance/contact.ts) mirrors GPU skinning on the deformed 15.6k-vertex hand mesh to refine finger flexion and lift the wrist if any triangle approaches a neighboring raised black key.
+[Contact feedback](src/performance/feedback.ts) measures the deformed finger pads against moving keys. The worker tries changes to wrist height, depth, finger curvature, finger assignment and the split between hands. It checks adjacent attacks before accepting a change. Playback can start with the first plan. Adjustments near the playhead wait until the gesture passes or playback pauses.
 
-### Quantitative Benchmarks (17 Bundled Pieces)
+### Benchmarks
 
-Run the full regression suite locally with `node scripts/check-hands.mjs`:
+Run `node scripts/check-hands.mjs` for the regression tests and `node docs/audit-fingerings.mjs` for every onset in all 17 pieces. [Before and after measurements](docs/fingering-results.zh.md) include the remaining misses and test limitations.
 
-| Metric across 17 bundled MIDI pieces (52,648 notes)                               | Result                                 |
-| --------------------------------------------------------------------------------- | -------------------------------------- |
-| Distinct key attacks assigned to fingers                                          | **52,572 / 52,572 (100%)**             |
-| Sampled 3D mesh collision & hand-separation checks                                | **1,367 / 1,367 (100%)**               |
-| Sampled black-key fingertip landings within width/depth/height tolerance          | **909 / 930 (97.7%)**                  |
-| Fast melodic same-finger-different-key transitions ($\Delta t \le 400\text{ ms}$) | **1.3%** (down from 20.2%, **-93.6%**) |
-| Average end-to-end fingering planning time per piece                              | **~236 ms**                            |
+| 17 pieces, after background refinement                          |          Before |           After |
+| --------------------------------------------------------------- | --------------: | --------------: |
+| Distinct key attacks assigned                                   | 52,572 / 52,572 | 52,572 / 52,572 |
+| Black-key contacts within 3D tolerance                          | 20,530 / 20,875 | 20,786 / 20,875 |
+| White-key contacts within 3D tolerance                          | 10,924 / 31,695 | 26,372 / 31,695 |
+| Same finger on consecutive different single notes within 400 ms |    249 / 18,283 |    105 / 18,656 |
+| Onsets with no detected mesh overlap                            | 31,191 / 31,191 | 31,191 / 31,191 |
 
 ## Run Locally
 
@@ -139,7 +137,7 @@ Code is licensed under [Apache 2.0](LICENSE). See [docs/hand-asset.md](docs/hand
 
 ## MIDI 自动指法求解算法
 
-普通 MIDI 只包含 _(时间、音高、时值、力度)_，不包含左右手与指号。[plan.ts](src/performance/plan.ts) 通过五阶段管线从任意 MIDI 自动规划出符合钢琴演奏法的双手动作：
+[指法规划器](src/performance/plan.ts) 从 MIDI 音符推算一种可能的双手指法。后台线程用播放时的三维手部模型试弹难点，再将结果反馈给规划器。
 
 ```mermaid
 flowchart LR
@@ -147,12 +145,13 @@ flowchart LR
   B --> C["去重束搜索<br/>(手型代价 + 演奏法转移)"]
   C --> D["精校和弦手型混合与<br/>手腕轨迹采样"]
   D --> E["蒙皮网格实时触键与<br/>防穿模校正"]
+  E -->|调整指法或重新分手| C
   E --> F["Three.js PBR 双手<br/>+ WebGL2 流体特效"]
 ```
 
 ### 1. 手型适配与演奏法代价函数
 
-在每个击键时刻 $t$，算法遍历所有合法左右手拆分与保序指号映射 $\mathcal{D} \subseteq \lbrace 1, 2, 3, 4, 5 \rbrace$ 及 5 档手张开宽度 $w \in \lbrace 0, \dots, 4 \rbrace$，单手候选姿态的代价为：
+在每个击键时刻 $t$，算法遍历所有合法左右手拆分与保序指号映射 $\mathcal{D} \subseteq \lbrace 1, 2, 3, 4, 5 \rbrace$ 及 5 档手张开宽度 $w \in \lbrace 0, \dots, 4 \rbrace$，下面列出单手代价的主要项。
 
 $$
 J_{\text{pose}}(h, p) = \sum_{f \in \mathcal{D}} \Big( 8 \delta_f^2 + 24 \max(0, \delta_f - 0.48)^2 + w_{\text{edge}}(f) \Big) + 0.22 \Delta x + \left(\frac{\Delta x}{1.8 + 0.013 \Delta t}\right)^2 + J_{\text{trans}}
@@ -160,32 +159,29 @@ $$
 
 其中 $\delta_f$ 为指腹横向偏差（单位：白键宽）， $\Delta x = |x_t - x_{t-1}|$ 为间隔 $\Delta t$ （ms）内的手腕位移， $w_{\text{edge}}(f)$ 约束孤立黑键落指，同时允许大跨度分解音程以 1 指锚定。
 
-在连贯乐句中，当间隔 $\Delta t < 450\text{ ms}$ 、紧迫度 $u = \mathrm{clamp}(1 - \Delta t / 450)$ 时，旋律转移代价 $J_{\text{trans}}$ 遵循专业钢琴演奏法：
+[乐句分析](src/performance/phrases.ts) 沿着音阶、琶音的上行和下行方向评估穿指、指距和收尾位置。每个手指分别记录放键时间。新手位仍可够到延续音时，其他手指按键不会打断它。
 
-- 严厉惩罚**不同相邻音高连续复用同一手指**（级进 $+3.2u$ ，中跨度 $+2.4u$ ）。
-- 鼓励**顺指单调指序**，允许上行**拇指穿指**与下行**跨过拇指**，严厉惩罚非拇指交叉（ $+2.8u$ ）。
+### 2. 自适应搜索与触键反馈
 
-### 2. 跨乐句去重束搜索与网格级触键验证
-
-求解器在整个乐句内维持宽度 $B = 6$ 的多步束搜索（以 22-bit 整数签名对左右手激活指型与量化腕位去重），联合优化双手总代价并保证双手安全间距 $c(w) = 3.43 + 0.405 w$：
+普通段落最多保留 6 条路径，连续跑动、密集和弦、宽音程或快速换位时最多保留 32 条。算法联合评估双手代价，沿着胜出的路径回溯整段指法。
 
 $$
 C(s_t) = C(s_{t-1}) + J_L + J_R + \lambda_{\text{sep}} \max\Big(0, c(w_L) + c(w_R) - (x_R - x_L)\Big) + c_{\text{split}}
 $$
 
-运行时由 [contact.ts](src/performance/contact.ts) 在 CPU 端镜像 GPU 蒙皮变形，逐三角面检测指腹与相邻黑键的间隙，微调指节弯曲度并在必要时抬腕避免任何穿模。
+[触键反馈](src/performance/feedback.ts) 用变形后的指腹和运动中的键面测量实际间隙。后台线程尝试调整腕高、前后位置、指节弯曲、指号和左右手分工，复查相邻起音后再采纳修改。初始方案可直接播放，播放位置附近的修正会等动作结束或暂停后再应用。
 
-### 量化评测数据（17 首内置曲目全量回归）
+### 测试结果
 
-本地运行 `node scripts/check-hands.mjs` 可复现以下全部指标：
+运行 `node scripts/check-hands.mjs` 做回归测试，运行 `node docs/audit-fingerings.mjs` 检查 17 首曲目的所有起音。[优化前后对照](docs/fingering-results.zh.md) 包含剩余偏差和测试范围。
 
-| 评测维度（17 首内置曲目，共 52,648 个音符）              | 实测结果                                 |
-| -------------------------------------------------------- | ---------------------------------------- |
-| 不同键位击键指号分配覆盖率                               | **52,572 / 52,572（100%）**              |
-| 3D 变形网格双手间距与无穿模校验                          | **1,367 / 1,367（100%）**                |
-| 抽样黑键指腹三维触键容差命中率                           | **909 / 930（97.7%）**                   |
-| 快速旋律“异音同指”比例（ $\Delta t \le 400\text{ ms}$ ） | **1.3%**（优化前 20.2%，**下降 93.6%**） |
-| 单曲平均全量指法规划耗时                                 | **~236 ms**                              |
+| 17 首曲目，后台修正完成后  |          优化前 |          优化后 |
+| -------------------------- | --------------: | --------------: |
+| 不同起音键位已分配手指     | 52,572 / 52,572 | 52,572 / 52,572 |
+| 黑键指腹通过三维触键检查   | 20,530 / 20,875 | 20,786 / 20,875 |
+| 白键指腹通过三维触键检查   | 10,924 / 31,695 | 26,372 / 31,695 |
+| 400 ms 内连续单音异键同指  |    249 / 18,283 |    105 / 18,656 |
+| 未检测到网格相交的起音时刻 | 31,191 / 31,191 | 31,191 / 31,191 |
 
 ## 本地运行
 

@@ -1,13 +1,20 @@
 import { voicings } from './voicings.ts';
 import type { MidiNote } from '../types/piano';
 
-type Hit = { key: number; x: number; black: boolean; vel: number; end: number };
+import { markPhrases, type Hit, type Attack } from './phrases.ts';
+type Held = { key: number; end: number };
 export type Pose = {
   t: number;
   x: number;
   depth: number;
   fingers: number[];
   hold: number;
+  ends: number[];
+  held?: (Held | null)[];
+  busy?: (Held | null)[];
+  reachOffset?: number;
+  flex?: number[];
+  drop?: number;
   keys: (number | null)[];
   voicing?: number;
   breath?: number;
@@ -37,6 +44,7 @@ const rest = (x: number): Pose => ({
   t: -1000,
   depth: 0,
   fingers: empty(),
+  ends: empty(),
   hold: 0,
   wide: 0
 });
@@ -61,7 +69,7 @@ function transitionCost(last: Pose, digits: number[], ordered: Hit[], dir: numbe
   const k0 = last.keys[f0]!;
   const f1 = digits[0];
   const k1 = ordered[0].key;
-  const urgency = clamp(1 - dt / 450);
+  const urgency = 0.55 + 0.45 * clamp(1 - dt / 450);
 
   if (k1 === k0) {
     // Same key repeated: same finger is natural at moderate tempo.
@@ -100,17 +108,19 @@ function transitionCost(last: Pose, digits: number[], ordered: Hit[], dir: numbe
     penalty += 0.35 * urgency;
   }
 
-  return penalty;
+  if (absDx <= 2.5 && (f1 === f0 || (f0 > 0 && f1 > 0 && dx * df < 0))) penalty += 5 * urgency;
+  // Price the movement from the previous resting finger position.
+  const natural = shapes[0][f1] - shapes[0][f0];
+  return penalty + Math.min(3, Math.abs(dx - natural)) * 0.13 * urgency;
 }
 
-function fit(notes: Hit[], dir: number, last: Pose, t: number) {
-  if (!notes.length) return [{ pose: last, cost: 0 }];
+export type Option = { pose: Pose; cost: number };
+// Geometry is independent of path history. Build it once per split.
+export function shapesFor(notes: Hit[], dir: number, t: number) {
   const ordered = dir === 1 ? notes : [...notes].reverse();
-  const result: { pose: Pose; cost: number }[] = [];
+  const result: Option[] = [];
   const depth = Number(notes.some((n) => n.black));
-  const rawDt = t - last.t;
-  const dt = Math.min(520, rawDt);
-  const hold = Math.min(600, ...notes.map((n) => n.end - t));
+  const hold = Math.max(...notes.map((n) => n.end - t));
   function add(
     digits: number[],
     x: number,
@@ -119,22 +129,29 @@ function fit(notes: Hit[], dir: number, last: Pose, t: number) {
     error: number,
     voicing?: number
   ) {
-    const travel = Math.abs(x - last.x);
-    const cost =
-      error +
-      transitionCost(last, digits, ordered, dir, rawDt) +
-      0.22 * travel +
-      (travel / (1.8 + dt * 0.013)) ** 2 +
-      0.19 * Math.abs(wide - last.wide) +
-      0.2 * Math.abs(depth - last.depth) +
-      (t < last.t + last.hold ? 3 : 0);
     const keys = Array<number | null>(5).fill(null),
-      fingers = empty();
+      fingers = empty(),
+      ends = empty();
     digits.forEach((f, j) => {
-      keys[f] = ordered[j].key;
-      fingers[f] = 0.91 + (0.09 * ordered[j].vel) / 127;
+      const n = ordered[j];
+      keys[f] = n.key;
+      ends[f] = n.end;
+      fingers[f] = 0.91 + (0.09 * n.vel) / 127;
+      const hint = n.hint?.[dir === 1 ? 1 : 0] ?? -1;
+      if (hint >= 0 && digits.length === 1 && hint !== f) error += 2.2;
     });
-    result.push({ cost, pose: { t, x, depth, wide, hold, keys, fingers, voicing } });
+    const span = Math.abs(ordered[0].x - ordered[ordered.length - 1].x);
+    if (span > 9) error += 30 + 8 * (span - 9) ** 2;
+    if (span === 7 && digits.length === 2 && (digits[0] !== 0 || digits[1] !== 4)) error += 1.8;
+    const pose: Pose = { t, x, depth, wide, hold, keys, fingers, ends, voicing };
+    // Rest the wrist lower on the front white-key surface. A playing
+    // thumb needs a little more depth to stay clear of the front edge.
+    if (voicing === undefined && !ordered.some((n) => n.black) && digits.some((f) => f !== 0)) {
+      pose.drop = 0.54;
+      pose.reachOffset = digits[0] === 0 ? -0.43 : -0.86;
+      pose.flex = [0, -0.1, -0.1, -0.1, -0.1];
+    }
+    result.push({ pose, cost: error });
   }
   const thumb = ordered[0];
   voicings.forEach((v, id) => {
@@ -165,15 +182,69 @@ function fit(notes: Hit[], dir: number, last: Pose, t: number) {
       add(digits, x, wide, Math.max(depth, digits[0] === 0 ? 0.4 + wide * 0.17 : 0), error);
     }
   }
-  return result.sort((a, b) => a.cost - b.cost).slice(0, 6);
+  // Bound geometric alternatives before scoring travel for each incoming path.
+  return result.sort((a, b) => a.cost - b.cost).slice(0, 12);
 }
 
-export function planHands(notes: MidiNote[]): Plan {
-  const plan: Plan = [[], []];
-  // Retain alternative splits across closely spaced attacks. This lets a
-  // bass note a few milliseconds later reserve the left hand in advance.
-  type State = { left: Pose; right: Pose; cost: number; prev?: State };
-  let states: State[] = [{ left: rest(11), right: rest(22), cost: 0 }];
+export function motionCost(last: Pose, p: Pose, dir: number) {
+  const dt = p.t - last.t;
+  const travel = Math.abs(p.x - last.x);
+  let cost =
+    0.22 * travel +
+    (travel / (1.8 + Math.min(520, dt) * 0.013)) ** 2 +
+    0.19 * Math.abs(p.wide - last.wide) +
+    0.2 * Math.abs(p.depth - last.depth);
+  const first = p.keys.findIndex((k) => k !== null);
+  if (p.keys.every((k, i) => k === null || i === first)) {
+    const key = p.keys[first]!,
+      x = keyCenter(key);
+    cost += transitionCost(
+      last,
+      [first],
+      [{ x, key, black: Number.isInteger(x), vel: 0, end: p.ends[first] }],
+      dir,
+      dt
+    );
+  }
+  if (last.busy)
+    for (let f = 0; f < 5; f++) {
+      const h = last.busy[f];
+      if (!h || h.end <= p.t + 15 || p.keys.includes(h.key)) continue;
+      const occupied = p.keys[f] !== null;
+      const miss = Math.abs(keyCenter(h.key) - p.x - dir * shapes[p.wide][f]);
+      cost += occupied ? 6.5 : last.held?.[f] ? Math.min(2, Math.max(0, miss - 0.45) * 0.8) : 0;
+    }
+  return cost;
+}
+
+// Preserve compatible sustained contacts without counting them as new strikes.
+// An incompatible stretch releases the old key rather than crossing fingers.
+export function withHolds(p: Pose, prev: Pose | undefined, dir: number): Pose {
+  const held = p.keys.map((key, f) => (key === null ? null : { key, end: p.ends[f] }));
+  if (prev?.held && p.voicing === undefined)
+    for (let f = 0; f < 5; f++) {
+      const h = prev.held[f];
+      if (!h || held[f] || h.end <= p.t) continue;
+      if (Math.abs(keyCenter(h.key) - p.x - dir * shapes[p.wide][f]) > 0.86) continue;
+      if (held.some((n, j) => n && (n.key - h.key) * dir * (j - f) <= 0)) continue;
+      held[f] = h;
+    }
+  const busy = held.map((h, i) => {
+    const prior = prev?.busy?.[i];
+    return h ?? (prior && prior.end > p.t && !p.keys.includes(prior.key) ? prior : null);
+  });
+  return { ...p, held, busy };
+}
+
+function rank(options: Option[], last: Pose, dir: number) {
+  if (!options.length) return [{ pose: last, cost: 0 }];
+  return options
+    .map(({ pose, cost }) => ({ pose, cost: cost + motionCost(last, pose, dir) }))
+    .sort((a, b) => a.cost - b.cost)
+    .slice(0, 6);
+}
+export function attacks(notes: MidiNote[]) {
+  const events: Attack[] = [];
   for (let i = 0; i < notes.length; ) {
     const t = notes[i].TimeMs,
       group: Hit[] = [];
@@ -195,6 +266,24 @@ export function planHands(notes: MidiNote[]): Plan {
       group.push(...inner.sort((a, b) => b.vel - a.vel).slice(0, 8));
     }
     group.sort((a, b) => a.x - b.x);
+    events.push({ t, group });
+  }
+  // A reattack releases the old key even when its MIDI note-off is late.
+  const nextOnset = new Map<number, number>();
+  for (let i = events.length - 1; i >= 0; i--)
+    for (const hit of events[i].group) {
+      hit.end = Math.min(hit.end, nextOnset.get(hit.key) ?? Infinity);
+      nextOnset.set(hit.key, events[i].t);
+    }
+  markPhrases(events);
+  return events;
+}
+export function planHands(notes: MidiNote[], fixedWidth?: number): Plan {
+  const plan: Plan = [[], []];
+  type State = { left: Pose; right: Pose; cost: number; prev?: State };
+  let states: State[] = [{ left: rest(11), right: rest(22), cost: 0 }];
+  const events = attacks(notes);
+  for (const [i, { group, t, complex }] of events.entries()) {
     // Prefer one hand for an isolated octave unless a jump makes that impractical.
     const splitCost = group.length === 2 && group[1].x - group[0].x === 7 ? 4.6 : 1.46;
     const bestBySig = new Map<number, State>();
@@ -204,11 +293,14 @@ export function planHands(notes: MidiNote[]): Plan {
       (p.keys[2] !== null ? 4 : 0) |
       (p.keys[3] !== null ? 8 : 0) |
       (p.keys[4] !== null ? 16 : 0);
-    for (const state of states) {
-      const { left, right } = state;
-      for (let split = Math.max(0, group.length - 5); split <= Math.min(5, group.length); split++) {
-        const ls = fit(group.slice(0, split), -1, left, t);
-        const rs = fit(group.slice(split), 1, right, t);
+
+    for (let split = Math.max(0, group.length - 5); split <= Math.min(5, group.length); split++) {
+      const leftShapes = split ? shapesFor(group.slice(0, split), -1, t) : [];
+      const rightShapes = split < group.length ? shapesFor(group.slice(split), 1, t) : [];
+      for (const state of states) {
+        const { left, right } = state;
+        const ls = rank(leftShapes, left, -1),
+          rs = rank(rightShapes, right, 1);
         for (const a of ls) {
           const lm = fingerMask(a.pose);
           const lx = Math.max(0, Math.min(63, Math.round(a.pose.x) + 12));
@@ -235,9 +327,19 @@ export function planHands(notes: MidiNote[]): Plan {
     }
     // Keep a diverse multi-step beam across phrases so fingerings look ahead
     // instead of collapsing to 1-step greedy choices between eighth notes.
-    const nextGap = i < notes.length ? notes[i].TimeMs - t : Infinity;
-    const limit = nextGap > 650 ? 1 : 6;
+    const nextGap = (events[i + 1]?.t ?? Infinity) - t;
+    const difficult =
+      complex ||
+      group.length >= 4 ||
+      nextGap < 80 ||
+      (group.length >= 2 && group[group.length - 1].x - group[0].x >= 7);
+    const limit = nextGap > 650 ? 1 : (fixedWidth ?? (difficult ? 32 : 6));
     states = [...bestBySig.values()].sort((a, b) => a.cost - b.cost).slice(0, limit);
+    for (const s of states) {
+      const prev = s.prev!;
+      if (s.left !== prev.left) s.left = withHolds(s.left, prev.left, -1);
+      if (s.right !== prev.right) s.right = withHolds(s.right, prev.right, 1);
+    }
   }
   for (let state = states[0]; state.prev; state = state.prev) {
     if (state.left !== state.prev.left) plan[0].push(state.left);
@@ -304,8 +406,14 @@ function sample(path: Pose[], t: number, home: number) {
   const u = Number.isFinite(b.t) ? ease((t - b.t + duration) / duration) : 0;
   const lift =
     Math.sin(Math.PI * u) * Math.min(1, distance * 0.35 + Math.abs(b.depth - a.depth) * 0.5);
-  const held = Math.min(a.hold, (b.t - a.t) * (a.voicing !== undefined ? 0.69 : 0.5));
-  const release = 1 - ease((t - a.t - held) / Math.min(115, (b.t - a.t - held) * 0.72));
+  const strength = a.fingers.map((v, i) => {
+    const h = a.held?.[i];
+    if (!h) return 0;
+    const continuing = b.t !== Infinity && b.held?.[i]?.key === h.key && b.keys[i] === null;
+    if (continuing) return v || 0.94;
+    const down = Math.min(h.end - a.t, interval * (a.voicing !== undefined ? 0.69 : 0.6));
+    return (v || 0.94) * (1 - ease((t - a.t - down) / Math.min(100, (interval - down) * 0.78)));
+  });
   const press = ease(1 - (b.t - t) / Math.min(82, (b.t - a.t) * 0.55));
   // Relax an open chord during a rest, then prepare the next position.
   // Crossfade through a neutral hand on long rests. Do not reopen the
@@ -315,10 +423,13 @@ function sample(path: Pose[], t: number, home: number) {
   const relax = released * (1 - u);
   const previous = (1 - released) * (1 - u);
   return {
-    weights: voicings.map((_, j) => (a.voicing === j ? previous : 0) + (b.voicing === j ? u : 0)),
-    targets: a.keys.map((key, i) =>
-      b.fingers[i] * press > a.fingers[i] * release ? b.keys[i] : key
+    drop: (a.drop ?? 0) * previous + (b.drop ?? 0) * u,
+    flex: strength.map((_, i) => (a.flex?.[i] ?? 0) * previous + (b.flex?.[i] ?? 0) * u),
+    contacts: a.keys.map((_, i) =>
+      b.fingers[i] * press > strength[i] ? b.keys[i] : (a.held?.[i]?.key ?? null)
     ),
+    weights: voicings.map((_, j) => (a.voicing === j ? previous : 0) + (b.voicing === j ? u : 0)),
+    targets: a.keys.map((key, i) => (b.fingers[i] * press > strength[i] ? b.keys[i] : key)),
     breath:
       (a.breath ?? 0) +
       ((b.breath ?? 0) - (a.breath ?? 0)) * ease((t - a.t) / (b.t - a.t)) +
@@ -327,9 +438,11 @@ function sample(path: Pose[], t: number, home: number) {
     proximity: Math.min(600, t - a.t, b.t - t),
     x: a.x + (b.x - a.x) * u,
     depth: a.depth + (b.depth - a.depth) * u,
-    reach: blackReach(a) * previous + blackReach(b) * u,
+    reach:
+      (blackReach(a) + (a.reachOffset ?? 0)) * previous +
+      (blackReach(b) + (b.reachOffset ?? 0)) * u,
     lift,
-    fingers: a.fingers.map((f, i) => Math.max(f * release, b.fingers[i] * press))
+    fingers: a.fingers.map((f, i) => Math.max(strength[i], b.fingers[i] * press))
   };
 }
 
