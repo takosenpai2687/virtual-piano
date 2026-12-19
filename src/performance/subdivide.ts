@@ -46,8 +46,10 @@ export function subdivideHand(source: T.BufferGeometry) {
     if (!['skinIndex', 'skinWeight', 'normal'].includes(name))
       result.setAttribute(name, interpolate(attr));
   }
-  result.morphTargetsRelative = true;
-  result.morphAttributes.position = source.morphAttributes.position?.map(interpolate) ?? [];
+  if (source.morphAttributes.position?.length) {
+    result.morphTargetsRelative = source.morphTargetsRelative;
+    result.morphAttributes.position = source.morphAttributes.position.map(interpolate);
+  }
   const indices = new T.Uint16BufferAttribute(new Uint16Array(size * 4), 4);
   const weights = new T.BufferAttribute(new Float32Array(size * 4), 4);
   indices.copyArray(skinIndex.array);
