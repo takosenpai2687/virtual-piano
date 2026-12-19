@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { subdivideHand } from '../src/performance/subdivide.ts';
 import { contactProbe } from '../src/performance/contact.ts';
 import { createKeyboard } from '../src/performance/keyboard.ts';
 import { createRig } from '../src/performance/rig.ts';
@@ -31,6 +32,10 @@ scene.traverse((mesh) => {
 });
 assert.equal(hands.length, 2);
 assert.notEqual(hands[0].mesh.morphTargetInfluences, hands[1].mesh.morphTargetInfluences);
+const dense = subdivideHand(hands[0].mesh.geometry);
+assert.equal(dense.index.count, hands[0].mesh.geometry.index.count * 4);
+const denseCount = dense.attributes.position.count;
+let clearance = Infinity;
 const expected = new T.Vector3(),
   actual = new T.Vector3();
 let worst = 0,
@@ -47,6 +52,20 @@ function sample(t) {
       worst = Math.max(worst, actual.distanceTo(expected));
       samples++;
     }
+    // Test the browser surface against the original solver and key tops.
+    const original = mesh.geometry;
+    mesh.geometry = dense;
+    for (let i = 0; i < denseCount; i++) {
+      mesh.localToWorld(mesh.getVertexPosition(i, expected));
+      if (i < original.attributes.position.count) {
+        assert(expected.distanceTo(actual.fromArray(world, 3 * i)) < 0.00002);
+      }
+      clearance = Math.min(
+        clearance,
+        expected.z - keyboard.floor(expected.x, expected.x, expected.y)
+      );
+    }
+    mesh.geometry = original;
     return { weights: mesh.morphTargetInfluences.slice(), surface: world.slice() };
   });
 }
@@ -60,6 +79,8 @@ sample(117840);
 sample(31136);
 assert.deepEqual(sample(109091), a, 'seeking must restore both posed surfaces');
 assert(worst < 0.00002, 'probe differs from Three.js by ' + worst + ' white keys');
-console.log({ samples, worst });
+console.log({ samples, worst, denseCount, clearance });
+assert(clearance >= 0);
+dense.dispose();
 rig.dispose();
 keyboard.dispose();

@@ -1,6 +1,7 @@
 import { voicings } from './voicings.ts';
 import * as T from 'three';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
+import { subdivideHand } from './subdivide.ts';
 import { skinDetail } from './skinDetail.ts';
 import { createAnatomy, prepareNormals } from './anatomy.ts';
 import { contactProbe } from './contact.ts';
@@ -199,7 +200,7 @@ export function createRig(
       position.setZ(i, position.getZ(i) - 0.032 * arch);
     }
   }
-  prepareNormals(geometry);
+  geometry.computeVertexNormals();
   const normal = geometry.getAttribute('normal');
   const skinIndex = geometry.getAttribute('skinIndex');
   const bones = baseMesh.skeleton.bones;
@@ -321,9 +322,15 @@ export function createRig(
   }
   geometry.setAttribute('aNail', new T.BufferAttribute(nailAttr, 1));
   geometry.setAttribute('color', new T.BufferAttribute(colors, 3));
+  // Only the renderer needs the dense surface. The worker and the contact
+  // probes retain the calibrated mesh and original vertex sampling order.
+  const display = skinTex ? subdivideHand(geometry) : geometry;
+  if (display !== geometry) prepareNormals(display);
   const hands = [-1, 1].map((dir) => {
     const root = clone(asset);
     const mesh = root.getObjectByName('hand_mesh') as T.SkinnedMesh;
+    const probe = contactProbe(mesh, names);
+    mesh.geometry = display;
     mesh.material = mat;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
@@ -353,7 +360,7 @@ export function createRig(
       wrist,
       rest: wrist.quaternion.clone(),
       anatomy: createAnatomy(mesh),
-      probe: contactProbe(mesh, names)
+      probe
     };
   });
 
@@ -482,6 +489,7 @@ export function createRig(
     },
     dispose() {
       hands.forEach((h) => h.mesh.skeleton.dispose());
+      if (display !== geometry) display.dispose();
       geometry.dispose();
       mat.dispose();
       detail?.dispose();

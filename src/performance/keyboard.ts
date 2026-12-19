@@ -13,21 +13,29 @@ export const CHEEK_WIDTH = 0;
 const front = length * 0.382;
 const blackHeight = 0.51;
 const half = 0.29;
+const taper = 0.135;
+const rake = 0.092;
+const corner = 0.05;
 const smooth = (v: number) => T.MathUtils.smoothstep(v, 0, 1);
 
 function body(black: boolean, left: boolean, right: boolean) {
   const y = black ? front : 0.065,
     b = black ? half - 0.027 : 0.466;
   const shape = new T.Shape();
-  shape.moveTo(-b, y);
-  shape.lineTo(b, y);
-  if (!black) {
+  if (black) {
+    shape.moveTo(-b, y + corner);
+    shape.quadraticCurveTo(-b, y, -b + corner, y);
+    shape.lineTo(b - corner, y);
+    shape.quadraticCurveTo(b, y, b, y + corner);
+    shape.lineTo(b, length + 0.05);
+    shape.lineTo(-b, length + 0.05);
+  } else {
+    shape.moveTo(-b, y);
+    shape.lineTo(b, y);
     shape.lineTo(b, front - 0.075);
     if (right) shape.lineTo(0.18, front - 0.075);
-  }
-  shape.lineTo(right && !black ? 0.18 : b, length + 0.05);
-  shape.lineTo(left && !black ? -0.18 : -b, length + 0.05);
-  if (!black) {
+    shape.lineTo(right ? 0.18 : b, length + 0.05);
+    shape.lineTo(left ? -0.18 : -b, length + 0.05);
     if (left) shape.lineTo(-0.18, front - 0.075);
     shape.lineTo(-b, front - 0.075);
   }
@@ -35,11 +43,23 @@ function body(black: boolean, left: boolean, right: boolean) {
   const geometry = new T.ExtrudeGeometry(shape, {
     depth: black ? 0.83 : 0.63,
     bevelEnabled: true,
-    bevelThickness: 0.027,
+    bevelThickness: black ? 0.047 : 0.027,
     bevelSize: 0.025,
-    bevelSegments: 3
+    bevelSegments: black ? 5 : 3
   });
-  geometry.translate(0, 0, black ? -0.857 : -0.657);
+  geometry.translate(0, 0, black ? -0.877 : -0.657);
+  if (black) {
+    // Narrow the cap and rake its front into the existing collision envelope.
+    const pos = geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const z = pos.getZ(i);
+      const rise = Math.max(0, 1 + z / blackHeight);
+      const nose = 1 - smooth((pos.getY(i) - front - corner) / 0.32);
+      pos.setX(i, pos.getX(i) * (1 - taper * rise));
+      pos.setY(i, pos.getY(i) + nose * rake * rise);
+    }
+    geometry.computeVertexNormals();
+  }
   return geometry;
 }
 
@@ -50,7 +70,7 @@ export function createKeyboard(scene: T.Scene, shade?: (material: T.MeshPhysical
   centers.forEach((x, i) => (Number.isInteger(x) ? blackAt.set(x, i) : whiteAt.push(i)));
   const geometries = new Map<string, T.BufferGeometry>();
 
-  const ivory = new T.Color('#e4e1da'),
+  const ivory = new T.Color('#fffdf6'),
     ebony = new T.Color('#171a22'),
     accent = new T.Color('#ed2462');
 
@@ -148,9 +168,10 @@ export function createKeyboard(scene: T.Scene, shade?: (material: T.MeshPhysical
             y = padY[f],
             gap = padZ[f] - heights[i];
           const black = keys[i].black;
-          if (!(y >= (black ? front : 0.065) && y <= length && gap >= -0.01 && gap < 0.14)) return;
+          if (!(y >= (black ? front + rake : 0.065) && y <= length && gap >= -0.01 && gap < 0.14))
+            return;
           const dx = Math.abs(x - centers[i]);
-          if (!(dx < (black ? half - 0.027 : 0.466))) return;
+          if (!(dx < (black ? (half - 0.027) * (1 - taper) : 0.466))) return;
           if (
             !black &&
             y >= front - 0.075 &&
