@@ -17,7 +17,7 @@ export function useNoteVisualization(
   cachedBlackKeyWidth: Ref<number>
 ) {
   const cachedBubbleWidth = computed(() => {
-    let width = cachedWhiteKeyWidth.value - cachedBlackKeyWidth.value;
+    let width = cachedWhiteKeyWidth.value * 0.54;
     if (shouldThinBubbles.value) {
       width *= 0.5;
     }

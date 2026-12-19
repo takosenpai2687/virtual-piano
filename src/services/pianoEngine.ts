@@ -139,13 +139,14 @@ export class PianoEngine {
     const blackKeyWidth = keyboardRects.find((r) => r.isBlack)?.width || 0;
     const maxY = this.cvHeight * PIANO_TOP_RATIO;
 
+    const noteWidth = whiteKeyWidth * 0.54;
     return bubbles
       .map((b) => {
         const keyboardRect = keyboardRects[b.keyboardRectIndex];
         return {
           ...b,
-          width: whiteKeyWidth - blackKeyWidth,
-          x: keyboardRect.x + keyboardRect.width / 2 - (whiteKeyWidth - blackKeyWidth) / 2,
+          width: noteWidth,
+          x: keyboardRect.x + keyboardRect.width / 2 - noteWidth / 2,
           y: b.y + dt
         };
       })
