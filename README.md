@@ -8,9 +8,9 @@ Play an **88-key piano** in your browser, or open a MIDI file and watch two 3D h
 
 [Play online](https://tako-piano.netlify.app/) · [How fingering works](#midi-fingering-planning) · [Run locally](#run-locally)
 
-![A diagonal trail of colored notes above the right hand and pink swirls of light above the keys.](screenshots/gurenge-descending-run.jpg)
+![A cascading diagonal run of colored notes above both 3D hands and purple swirls of light above the keys in This Game.](screenshots/this-game-run.jpg)
 
-_Gurenge · 3:24.659 — The right hand plays D5, F♯5 and D6 together, then races down three octaves from D7 to D4._
+_This Game · Animenz · 0:47 — Both hands voice chords beneath a cascading diagonal run of notes with glittering trails and fluid swirls above the keys._
 
 ## What you can see and hear
 
