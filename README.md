@@ -4,89 +4,70 @@
 
 <p align="center"><a href="#english">English</a> · <a href="#chinese">中文</a></p>
 
-Play a full **88-key 3D concert piano** in your browser or load any MIDI file to watch two procedurally animated PBR hands perform it over a real-time WebGL2 fluid, electric-arc, and stardust stage.
+Play an **88-key piano** in your browser, or open a MIDI file and watch two 3D hands work out the fingering. Follow the falling notes, slow a passage down, or pause to inspect a chord.
 
-[Play Online](https://tako-piano.netlify.app/)
+[Play online](https://tako-piano.netlify.app/) · [How fingering works](#midi-fingering-planning) · [Run locally](#run-locally)
 
-![Gurenge on the 88-key 3D piano with two-hand chords, viscous twilight fluid swirls, crackling electric-arc keyboard edge, and ice-crystal glittering note bars.](screenshots/gurenge-chord.jpg)
+![A diagonal trail of colored notes above the right hand and pink swirls of light above the keys.](screenshots/gurenge-descending-run.jpg)
 
-**Gurenge (紅蓮華) · 3:00** — Full 88-key PBR concert piano with procedural two-hand chord voicing, driving viscous twilight fluid swirls, crackling edge arcs, and ice-crystal note bars directly from each key strike.
+_Gurenge · 3:24.659 — The right hand plays D5, F♯5 and D6 together, then races down three octaves from D7 to D4._
 
-## Features
+## What you can see and hear
 
-- **Full 88-Key 3D Piano (A0–C8)**: Rendered with an overhead off-axis `PerspectiveCamera` so white keys stay pixel-aligned with falling notes while outer black keys naturally reveal their 3D side faces; matte-satin ebony & ivory PBR finish with individual key travel.
-- **Procedural Two-Hand PBR Pianist**: Each [Blender hand](docs/hand-asset.md) uses 28 bones and 14 pose-driven shapes. Tendons rise, knuckles flex and fine skin folds stretch with the performance. The key-contact solver tracks the deformed mesh.
-- **Real-Time WebGL2 Visual FX**:
-  - **Viscous Navier-Stokes Fluid Canvas**: `1024×512` dye grid with curl vorticity confinement, 20-step Jacobi pressure projection, pseudo-3D normal shading, 4-level mip-pyramid HDR bloom, and volumetric sunrays — accumulating slow, localized strokes into an abstract scroll across a piece.
-  - **Electric-Arc Edge & Stardust Flares**: 3-filament fractal lightning waveform driven by a 1D horizontal spectrum wave, vertical key-hit light spires, and 3,200 curl-flow stardust micro-particles.
-  - **GPU Ice-Crystal Note Bars**: Instanced Three.js shader bars with sRGB pastel gradients, soft self-emission, and intermittent internal ice-crystal glints.
-- **17 Built-in MIDI Arrangements + Custom Upload**: Play with keyboard shortcuts (C2–C7), mouse, or touch; seek anywhere on the timeline, change speed (`0.5×`–`2×`), or upload your own `.mid` files. Audio uses Tone.js Salamander Grand Piano samples.
+- **Hands and keys.** Each [Blender hand](docs/hand-asset.md) has 28 bones, 14 pose-driven shapes and 61,907 rendered vertices. Watch the palm open for an octave and the middle fingers curl over the keys. During 3D playback, highlights follow fingertip contact even when the audio sustains.
+- **Motion and light.** Falling notes leave trails that freeze on pause. The notes reveal a stationary glitter pattern as they pass. Key strikes send shafts of light and swirling dye through a WebGL2 fluid simulation.
+- **Playback.** Choose one of 17 arrangements or upload a MIDI file. Seek, change speed from 0.5× to 2×, or play with the computer keyboard, mouse or touch. Tone.js plays Salamander Grand Piano samples.
 
-## Tech Stack
+## MIDI fingering planning
 
-| Layer               | Technology                                                                         | Role                                                                            |
-| ------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| UI & App            | Vue 3, TypeScript, Tailwind CSS, Vite                                              | Controls, timeline, MIDI upload, responsive layout                              |
-| 3D Piano & Hands    | Three.js (`PerspectiveCamera`, `MeshPhysicalMaterial`, `RoomEnvironment`)          | 88-key 3D keyboard, PBR hands/nails, soft shadow mapping                        |
-| Fluid & Particle FX | WebGL2 Custom GLSL Shaders (Ping-Pong `HalfFloat` FBOs, `InstancedBufferGeometry`) | Navier-Stokes fluid, mip-bloom, sunrays, electric arcs, stardust, crystal notes |
-| Audio               | Tone.js (`Sampler`)                                                                | Salamander Grand Piano sample playback                                          |
-| Deployment          | Netlify (CN GeoIP routing) + Aliyun OSS + GitHub Actions                           | Incremental MD5 CDN sync for large static assets                                |
-
-## MIDI-to-Fingering Algorithm
-
-The [planner](src/performance/plan.ts) infers one possible fingering from MIDI note events. A background worker tests difficult chords against the same 3D hand model used for playback.
+MIDI gives the pitch and timing of each note. The [planner](src/performance/plan.ts) infers one possible fingering, then a background worker tests difficult passages on the 3D keyboard.
 
 ```mermaid
 flowchart LR
-  A["MIDI Events<br/>(t, pitch, dur, vel)"] --> B["Chord Grouping &<br/>Two-Hand Split"]
-  B --> C["Deduplicated Beam Search<br/>(Pose + Pedagogy Cost)"]
-  C --> D["Voicing Blend &<br/>Wrist Trajectory"]
-  D --> E["Skinned Mesh Contact<br/>& Collision Solver"]
-  E -->|Revise fingering or split| C
-  E --> F["Three.js PBR Hands<br/>+ WebGL2 Fluid FX"]
+  A[MIDI onsets] --> B[Two-hand beam search] --> C[Initial fingering]
+  C --> D[3D contact check]
+  D -->|Try a correction| E[Adjust pose or fingering]
+  E -->|Recheck nearby notes| D
+  D -->|Accept| F[Updated fingering]
 ```
 
-### 1. Hand-Pose & Melodic Ergonomics Objective
+### 1. Candidate hand poses and fingertip placement error
 
-For each simultaneous note group at time $t$, the solver evaluates candidate left/right splits and order-preserving finger assignments $\mathcal{D} \subseteq \lbrace 1, 2, 3, 4, 5 \rbrace$ across five hand-span widths $w \in \lbrace 0, \dots, 4 \rbrace$. The main terms in the single-hand cost are
+For each group of simultaneous notes, the planner tries different splits between the hands. Either hand can cross middle C. For each split, it tests finger combinations in pitch order and up to five hand spans.
 
-$$
-J_{\text{pose}}(h, p) = \sum_{f \in \mathcal{D}} \Big( 8 \delta_f^2 + 24 \max(0, \delta_f - 0.48)^2 + w_{\text{edge}}(f) \Big) + 0.22 \Delta x + \left(\frac{\Delta x}{1.8 + 0.013 \Delta t}\right)^2 + J_{\text{trans}}
-$$
+The horizontal error $\delta$ is the distance from a predicted finger pad to its key center, in white-key widths. Each finger contributes this penalty to a candidate pose.
 
-where $\delta_f$ is the horizontal finger-pad offset error (in white-key widths), $\Delta x = |x_t - x_{t-1}|$ is wrist travel over interval $\Delta t$ (ms), and $w_{\text{edge}}(f)$ discourages awkward isolated thumb/pinky black-key landings while still allowing wide-interval anchors.
+```math
+E(\delta) = 8\delta^2 + 24\max(0, \delta - 0.48)^2
+```
 
-[Phrase analysis](src/performance/phrases.ts) follows ascending and descending lines through scales and arpeggios. It scores thumb pivots, finger spacing and the end of each run. Each finger tracks its own note release. A held note can continue through the next attack when the new position still permits it.
+For offsets above 0.48 white-key widths, the second term adds a quadratic penalty proportional to the square of the excess distance.
 
-### 2. Adaptive search
+### 2. Adaptive beam search and cumulative path cost
 
-The planner keeps up to six paths in ordinary passages and up to 32 for runs, dense chords, wide intervals and fast changes. It scores both hands together and traces the selected path back through the phrase.
+At each onset, the planner extends the candidate fingering paths and retains those with the lowest cumulative cost.
 
-$$
-C(s_t) = C(s_{t-1}) + J_L + J_R + \lambda_{\text{sep}} \max\Big(0, c(w_L) + c(w_R) - (x_R - x_L)\Big) + c_{\text{split}}
-$$
+```math
+C_t = C_{t-1} + J_L + J_R + \lambda \max(0, d_{\mathrm{safe}} - d) + S
+```
 
-where $c(w) = 3.43 + 0.405 w$ is the thumb-side hand clearance bound and $c_{\text{split}}$ keeps single-hand octaves intact unless a jump forces a split.
+- $J_L$ and $J_R$ account for reach, wrist travel, held notes and [thumb crossings](src/performance/phrases.ts). The same leap costs more when there is less time to move.
+- When hand separation $d$ falls below the clearance required by the two spans, the shortfall is weighted by $\lambda$. Its value is 4 when both hands change pose and 1.25 otherwise.
+- $S$ is zero for one hand, 1.46 for a split and 4.6 for splitting a two-note octave.
 
-### 3. Mesh-Level Contact Verification
+The search keeps up to **6 paths** normally and **32** for difficult passages such as fast runs or wide chords. A gap of more than 650 ms before the next onset reduces the beam to one path.
 
-[Contact feedback](src/performance/feedback.ts) measures the deformed finger pads against moving keys. The worker tries changes to wrist height, depth, finger curvature, finger assignment and the split between hands. It checks adjacent attacks before accepting a change. Playback can start with the first plan. Adjustments near the playhead wait until the gesture passes or playback pauses.
+### 3. 3D contact verification and fingering refinement
 
-### Benchmarks
+The [worker](src/performance/feedback.ts) checks the deformed pads against moving key surfaces. It can adjust wrist position and finger curl, swap fingers or redistribute notes. It rechecks nearby attacks before applying a correction.
 
-Run `node scripts/check-hands.mjs` for the regression tests and `node docs/audit-fingerings.mjs` for every onset in all 17 pieces. [Before and after measurements](docs/fingering-results.zh.md) include the remaining misses and test limitations.
+At **3:17.727 in Unravel**, changing the right hand from **2–4–5** to **1–2–4** on D5, F5 and B♭5 reduced the gap above D5 from **0.693 to 0.012** white-key widths. [See all four notes and remaining misses](docs/fingering-results.zh.md).
 
-| 17 pieces, after background refinement                          |          Before |           After |
-| --------------------------------------------------------------- | --------------: | --------------: |
-| Distinct key attacks assigned                                   | 52,572 / 52,572 | 52,572 / 52,572 |
-| Black-key contacts within 3D tolerance                          | 20,530 / 20,875 | 20,786 / 20,875 |
-| White-key contacts within 3D tolerance                          | 10,924 / 31,695 | 26,372 / 31,695 |
-| Same finger on consecutive different single notes within 400 ms |    249 / 18,283 |    105 / 18,656 |
-| Onsets with no detected mesh overlap                            | 31,191 / 31,191 | 31,191 / 31,191 |
+If more than ten distinct pitches start together, the animation keeps the outer notes and the eight strongest inner notes. Audio still follows the full MIDI file.
 
 ## Run Locally
 
-Requires Node.js 24+.
+Built with Vue 3, TypeScript, Three.js and Vite. Requires Node.js 24+.
 
 ```sh
 git clone https://github.com/takosenpai2687/virtual-piano.git
@@ -98,6 +79,7 @@ npm run dev
 - `npm run build`: Type-check (`vue-tsc`) and build into `dist/`.
 - `node scripts/check-hands.mjs --report-misses`: Run the 17-piece fingering and 3D mesh contact suite.
 - Add built-in songs by placing `.mid` files in [public/](public/).
+- Run `node scripts/check-anatomy.mjs` to verify the subdivided hand surface.
 
 ## License & Credits
 
@@ -111,81 +93,70 @@ Code is licensed under [Apache 2.0](LICENSE). See [docs/hand-asset.md](docs/hand
 
 <p align="center"><a href="#english">Back to English</a></p>
 
-在浏览器中弹奏完整的 **88 键 3D 音乐会钢琴**，或加载任意 MIDI 文件，观看两只具备 PBR 皮肤与指法求解能力的 3D 双手在实时 WebGL2 流体、电弧与星尘舞台上自动演奏。
+在浏览器里弹奏 **88 键钢琴**，或打开 MIDI 文件，看三维双手如何分配指法。可以跟着下落的音符练习，放慢难句，也可以随时暂停，观察一个和弦的手型。
 
-[在线体验](https://tako-piano.netlify.app/)
+[在线体验](https://tako-piano.netlify.app/) · [指法原理](#midi-指法规划) · [本地运行](#本地运行)
 
-## 核心特性
+![双手分跨高低音区，右手上方的音符沿斜线落入粉色涡流。](screenshots/gurenge-descending-run.jpg)
 
-- **完整 88 键 3D 钢琴（A0–C8）**：采用架设于中央 C 正上方的离轴透视相机（`PerspectiveCamera`），白键平面与 2D 瀑布流保持 100% 像素对齐，左右两端黑键自然呈现真实 3D 内侧立面；哑光缎面乌木与象牙 PBR 材质，独立键程下沉。
-- **程序化 PBR 3D 双手**：每只 [Blender 手模](docs/hand-asset.md) 有 28 根骨骼和 14 个形态键。掌弓、手背肌腱和指关节随演奏动作起伏，皮肤有细纹、浅静脉和微孔，触键检测使用变形后的网格。
-- **实时 WebGL2 视觉特效**：
-  - **高粘稠 Navier-Stokes 流体画卷**：`1024×512` 液态染料网格 + 涡度约束 + 20 步 Jacobi 压力投影 + 伪 3D 法线光照 + 4 级 Mip 金字塔泛光 + 体积光，由每次触键驱动暮夜靛蓝、紫罗兰、玫瑰洋红与香槟金慢速交织，整曲绘成一幅抽象油画长卷（切歌/停止自动清屏）。
-  - **交界高压电弧与星尘光针**：3 层分形高压电弧随 1D 横向频谱行波震荡，搭配击键垂直光针与 3,200 颗卷曲流场超细星尘。
-  - **GPU 冰晶闪烁音符条**：Three.js 实例化着色器渲染原汁原味的柔彩渐变，内置双层时隐时现的冰晶星芒闪烁。
-- **17 首内置改编谱 + 自定义上传**：支持键盘快捷键（C2–C7）、鼠标与触控演奏，支持进度条任意跳转、`0.5×`–`2×` 变速与本地 MIDI 上传；音源基于 Tone.js Salamander Grand Piano 采样。
+_《紅蓮華》· 3:24.659　右手同时按下 D5、F♯5 和 D6，随后从 D7 快速下行三个八度至 D4。_
 
-## 技术栈
+## 演奏细节
 
-| 模块           | 技术选型                                                                   | 职责                                                        |
-| -------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| 应用框架       | Vue 3, TypeScript, Tailwind CSS, Vite                                      | 播放控制、进度条、MIDI 上传与响应式界面                     |
-| 3D 钢琴与双手  | Three.js（`PerspectiveCamera`、`MeshPhysicalMaterial`、`RoomEnvironment`） | 88 键 3D 琴盘、PBR 双手与指甲、软阴影渲染                   |
-| 流体与粒子特效 | WebGL2 自定义 GLSL 着色器（半浮点双缓冲 FBO、`InstancedBufferGeometry`）   | 纳维-斯托克斯流体、多级泛光、体积光、电弧、星尘、冰晶音符条 |
-| 音频引擎       | Tone.js（`Sampler`）                                                       | Salamander 三角钢琴采样实时发声                             |
-| 部署与加速     | Netlify（中国大陆 GeoIP 分流）+ 阿里云 OSS + GitHub Actions                | 大静态资源 MD5 增量自动同步 CDN                             |
+- **手型与触键** 每只 [Blender 手模](docs/hand-asset.md) 有 28 根骨骼、14 个形态键和 61,907 个渲染顶点。弹八度时，掌弓展开，中间几指自然弯曲。三维自动演奏时，高亮跟随指腹触键，手指离开后声音仍可延续。
+- **音符与流体** 音符下落时映出固定位置的细碎闪光，尾迹随暂停定格。每次触键都会在键盘上方激起光柱，让 WebGL2 流体随节奏卷起、扩散。
+- **播放与练习** 内置 17 首改编曲，支持上传 MIDI、拖动进度和 0.5× 至 2× 变速。可用电脑键盘、鼠标或触屏演奏，音源采用 Tone.js 加载的 Salamander 三角钢琴采样。
 
-## MIDI 自动指法求解算法
+## MIDI 指法规划
 
-[指法规划器](src/performance/plan.ts) 从 MIDI 音符推算一种可能的双手指法。后台线程用播放时的三维手部模型试弹难点，再将结果反馈给规划器。
+[规划器](src/performance/plan.ts) 根据 MIDI 音符的音高、起音时间和时值生成初始指法。后台线程利用三维手模和键盘模型验证复杂段落的触键位置。
 
 ```mermaid
 flowchart LR
-  A["MIDI 事件流<br/>(时间/音高/时值/力度)"] --> B["同拍和弦分组与<br/>左右手拆分"]
-  B --> C["去重束搜索<br/>(手型代价 + 演奏法转移)"]
-  C --> D["精校和弦手型混合与<br/>手腕轨迹采样"]
-  D --> E["蒙皮网格实时触键与<br/>防穿模校正"]
-  E -->|调整指法或重新分手| C
-  E --> F["Three.js PBR 双手<br/>+ WebGL2 流体特效"]
+  A[MIDI 起音分组] --> B[双手束搜索] --> C[初始指法]
+  C --> D[三维触键检查]
+  D -->|尝试修正| E[调整手位或指法]
+  E -->|连同相邻音复查| D
+  D -->|采纳| F[更新指法]
 ```
 
-### 1. 手型适配与演奏法代价函数
+### 1. 候选手型生成与指腹落点误差
 
-在每个击键时刻 $t$，算法遍历所有合法左右手拆分与保序指号映射 $\mathcal{D} \subseteq \lbrace 1, 2, 3, 4, 5 \rbrace$ 及 5 档手张开宽度 $w \in \lbrace 0, \dots, 4 \rbrace$，下面列出单手代价的主要项。
+规划器按起音时间对音符分组，并为每组枚举左右手的分配方案。双手的分界随乐句变化，任一只手均可跨越中央 C。对于每种方案，规划器按音高顺序枚举指法，并评估最多五种手掌张开幅度。
 
-$$
-J_{\text{pose}}(h, p) = \sum_{f \in \mathcal{D}} \Big( 8 \delta_f^2 + 24 \max(0, \delta_f - 0.48)^2 + w_{\text{edge}}(f) \Big) + 0.22 \Delta x + \left(\frac{\Delta x}{1.8 + 0.013 \Delta t}\right)^2 + J_{\text{trans}}
-$$
+用白键宽度作单位，记预测指腹到目标键中心的横向距离为 $\delta$。每根手指的落点代价为
 
-其中 $\delta_f$ 为指腹横向偏差（单位：白键宽）， $\Delta x = |x_t - x_{t-1}|$ 为间隔 $\Delta t$ （ms）内的手腕位移， $w_{\text{edge}}(f)$ 约束孤立黑键落指，同时允许大跨度分解音程以 1 指锚定。
+```math
+E(\delta) = 8\delta^2 + 24\max(0, \delta - 0.48)^2
+```
 
-[乐句分析](src/performance/phrases.ts) 沿着音阶、琶音的上行和下行方向评估穿指、指距和收尾位置。每个手指分别记录放键时间。新手位仍可够到延续音时，其他手指按键不会打断它。
+当横向偏差超过 0.48 个白键宽度时，第二项对超出阈值的部分施加额外的二次惩罚。
 
-### 2. 自适应搜索与触键反馈
+### 2. 自适应束搜索与路径累计代价
 
-普通段落最多保留 6 条路径，连续跑动、密集和弦、宽音程或快速换位时最多保留 32 条。算法联合评估双手代价，沿着胜出的路径回溯整段指法。
+规划器在每组起音处扩展候选指法路径，按累计代价从低到高排序，保留代价最低的若干条路径。
 
-$$
-C(s_t) = C(s_{t-1}) + J_L + J_R + \lambda_{\text{sep}} \max\Big(0, c(w_L) + c(w_R) - (x_R - x_L)\Big) + c_{\text{split}}
-$$
+```math
+C_t = C_{t-1} + J_L + J_R + \lambda \max(0, d_{\mathrm{safe}} - d) + S
+```
 
-[触键反馈](src/performance/feedback.ts) 用变形后的指腹和运动中的键面测量实际间隙。后台线程尝试调整腕高、前后位置、指节弯曲、指号和左右手分工，复查相邻起音后再采纳修改。初始方案可直接播放，播放位置附近的修正会等动作结束或暂停后再应用。
+- $J_L$ 和 $J_R$ 是左右手各自的代价，考虑落点、移腕、保留音和[穿指](src/performance/phrases.ts)。同样的跳进，留给手腕移动的时间越短，代价越高。
+- 当双手间距 $d$ 小于当前手型所需的安全距离时，按差额加罚。双手同时换位时权重 $\lambda$ 为 4，其他情况为 1.25。
+- $S$ 表示双手分奏的代价。单手弹奏时为 0，双手分奏时通常为 1.46。若仅有两个音且构成八度，分奏代价提高至 4.6。
 
-### 测试结果
+普通段落最多保留 **6 条路径**，快速跑动、宽和弦等难段最多保留 **32 条**。若距离下一组起音超过 650 毫秒，仅保留累计代价最低的路径。
 
-运行 `node scripts/check-hands.mjs` 做回归测试，运行 `node docs/audit-fingerings.mjs` 检查 17 首曲目的所有起音。[优化前后对照](docs/fingering-results.zh.md) 包含剩余偏差和测试范围。
+### 3. 三维触键验证与指法修正
 
-| 17 首曲目，后台修正完成后  |          优化前 |          优化后 |
-| -------------------------- | --------------: | --------------: |
-| 不同起音键位已分配手指     | 52,572 / 52,572 | 52,572 / 52,572 |
-| 黑键指腹通过三维触键检查   | 20,530 / 20,875 | 20,786 / 20,875 |
-| 白键指腹通过三维触键检查   | 10,924 / 31,695 | 26,372 / 31,695 |
-| 400 ms 内连续单音异键同指  |    249 / 18,283 |    105 / 18,656 |
-| 未检测到网格相交的起音时刻 | 31,191 / 31,191 | 31,191 / 31,191 |
+[后台线程](src/performance/feedback.ts) 测量变形后的指腹与运动键面之间的间隙，尝试调整手腕位置、指节弯曲程度、指号或双手分工。采纳修正前，还会复查相邻起音。
+
+《Unravel》**3:17.727** 处，右手弹 D5、F5、B♭5 的指法从 **2、4、5 指**改为 **1、2、4 指**，D5 上方的指腹间隙从 **0.693 降至 0.012** 个白键宽。[查看这一拍四个音的实测结果和剩余偏差](docs/fingering-results.zh.md)。
+
+若同一时刻有超过十个不同音高起音，动画保留最高音、最低音和力度最大的八个内声部音，音频仍按完整 MIDI 播放。
 
 ## 本地运行
 
-需要 Node.js 24+：
+项目使用 Vue 3、TypeScript、Three.js 和 Vite，需要 Node.js 24+。
 
 ```sh
 git clone https://github.com/takosenpai2687/virtual-piano.git
@@ -197,6 +168,7 @@ npm run dev
 - `npm run build`：执行 `vue-tsc` 类型检查并构建生产包至 `dist/`。
 - `node scripts/check-hands.mjs --report-misses`：运行 17 首曲目的指法与 3D 网格碰撞回归测试。
 - 将 `.mid` 文件放入 [public/](public/) 并重启即可新增内置曲目。
+- 运行 `node scripts/check-anatomy.mjs` 检查细分后的手部网格。
 
 ## 开源协议与致谢
 
