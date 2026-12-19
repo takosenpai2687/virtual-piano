@@ -13,7 +13,7 @@
     >
       <div class="text-center" style="padding: 0 2rem">
         <div class="rotate-phone-icon" style="margin-bottom: 2rem">
-          <i class="fas fa-mobile-screen text-white" style="font-size: 3.75rem"></i>
+          <AppIcon name="mobile-screen" class="text-white" style="font-size: 3.75rem" />
         </div>
         <h2 class="font-bold text-white" style="font-size: 1.875rem; margin-bottom: 1rem">
           Rotate Your Device
@@ -28,6 +28,8 @@
 </template>
 
 <script setup lang="ts">
+import AppIcon from './AppIcon.vue';
+
 defineProps<{
   show: boolean;
 }>();

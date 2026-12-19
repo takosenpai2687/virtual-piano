@@ -20,7 +20,7 @@
       style="width: 4vh; height: 4vh; min-width: 32px; min-height: 32px"
       title="Stop"
     >
-      <i class="fas fa-stop" style="font-size: 1.8vh"></i>
+      <AppIcon name="stop" style="font-size: 1.8vh" />
     </button>
 
     <!-- Previous Song Button -->
@@ -30,7 +30,7 @@
       style="width: 4vh; height: 4vh; min-width: 32px; min-height: 32px"
       title="Previous Song"
     >
-      <i class="fas fa-step-backward" style="font-size: 1.8vh"></i>
+      <AppIcon name="step-backward" style="font-size: 1.8vh" />
     </button>
 
     <!-- Play/Pause Button -->
@@ -39,7 +39,7 @@
       class="rounded-full bg-gradient-to-br from-pink-600 to-red-600 hover:from-pink-500 hover:to-red-500 flex items-center justify-center text-white shadow-lg shadow-pink-600/30 transition-all active:scale-95"
       style="width: 5.5vh; height: 5.5vh; min-width: 44px; min-height: 44px; margin: 0 0.5vh"
     >
-      <i :class="isPlaying ? 'fas fa-pause' : 'fas fa-play'" style="font-size: 2.5vh"></i>
+      <AppIcon :name="isPlaying ? 'pause' : 'play'" style="font-size: 2.5vh" />
     </button>
 
     <!-- Next Song Button -->
@@ -49,7 +49,7 @@
       style="width: 4vh; height: 4vh; min-width: 32px; min-height: 32px"
       title="Next Song"
     >
-      <i class="fas fa-step-forward" style="font-size: 1.8vh"></i>
+      <AppIcon name="step-forward" style="font-size: 1.8vh" />
     </button>
 
     <div class="hidden sm:block bg-gray-700" style="width: 1px; height: 3vh; margin: 0 0.3vh"></div>
@@ -61,7 +61,7 @@
       style="padding: 0 1vh; height: 4vh; min-height: 32px; font-size: 1.6vh; white-space: nowrap"
       :title="`Playback Speed: ${playbackSpeed}x`"
     >
-      <i class="fas fa-gauge-high" style="margin-right: 0.5vh"></i>
+      <AppIcon name="gauge-high" style="margin-right: 0.5vh" />
       {{ playbackSpeed }}x
     </button>
 
@@ -75,10 +75,11 @@
         style="width: 4vh; height: 4vh; min-width: 32px; min-height: 32px"
         :title="`Volume: ${Math.round(volume * 100)}%`"
       >
-        <i
-          :class="['fas', volumeIcon, 'transition-all', volume > 0 ? 'animate-pulse-subtle' : '']"
+        <AppIcon
+          :name="volumeIcon as IconName"
+          :class="['transition-all', volume > 0 ? 'animate-pulse-subtle' : '']"
           style="font-size: 1.8vh"
-        ></i>
+        />
       </button>
 
       <!-- Volume Slider Popup -->
@@ -115,7 +116,7 @@
               class="text-gray-400 hover:text-white transition-colors"
               style="font-size: 1.4vh"
             >
-              <i :class="['fas', volume > 0 ? 'fa-volume-off' : 'fa-volume-up']"></i>
+              <AppIcon :name="volume > 0 ? 'volume-off' : 'volume-up'" />
             </button>
           </div>
         </div>
@@ -132,7 +133,7 @@
         title="Select a song"
         style="width: 3vh; height: 3vh; min-width: 24px; min-height: 24px"
       >
-        <i class="fas fa-music text-pink-400 music-icon-animated" style="font-size: 1.8vh"></i>
+        <AppIcon name="music" class="text-pink-400 music-icon-animated" style="font-size: 1.8vh" />
       </div>
 
       <select
@@ -151,7 +152,7 @@
         class="absolute top-1/2 transform -translate-y-1/2 pointer-events-none text-gray-400"
         style="right: 0.8vh"
       >
-        <i class="fas fa-chevron-down" style="font-size: 1.4vh"></i>
+        <AppIcon name="chevron-down" style="font-size: 1.4vh" />
       </div>
       <!-- Hidden span for measuring text width -->
       <span ref="measureRef" class="measure-text font-bold text-xs sm:text-sm md:text-base"></span>
@@ -164,7 +165,7 @@
         style="width: 3.5vh; height: 3.5vh; min-width: 28px; min-height: 28px"
         title="Delete this song"
       >
-        <i class="fas fa-trash" style="font-size: 1.6vh"></i>
+        <AppIcon name="trash" style="font-size: 1.6vh" />
       </button>
     </div>
 
@@ -177,13 +178,14 @@
       style="width: 4vh; height: 4vh; min-width: 32px; min-height: 32px"
       :title="playModeTitle"
     >
-      <!-- FontAwesome Icon -->
-      <i
-        v-if="playModeIcon.type === 'fa'"
-        :class="['fas', playModeIcon.icon, 'transition-all duration-300']"
+      <!-- Inline SVG Icon -->
+      <AppIcon
+        v-if="playModeIcon.type === 'icon'"
+        :name="playModeIcon.icon as IconName"
+        class="transition-all duration-300"
         style="font-size: 1.8vh"
         :style="{ animation: 'playModeIconPulse 2s ease-in-out infinite' }"
-      ></i>
+      />
       <!-- Custom SVG Icon for Single Loop -->
       <svg
         v-else-if="playModeIcon.type === 'svg' && playModeIcon.icon === 'single-loop'"
@@ -216,6 +218,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue';
+import AppIcon, { type IconName } from './AppIcon.vue';
 import MidiUploader from './MidiUploader.vue';
 
 const props = defineProps<{

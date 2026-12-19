@@ -99,7 +99,7 @@
       class="github-link fixed flex items-center justify-center rounded-full bg-gray-900/60 backdrop-blur-md border border-gray-700 text-gray-300 hover:text-white transition-all z-50 group"
       style="top: 1vh; right: 1vh; width: 5vh; height: 5vh; min-width: 40px; min-height: 40px"
     >
-      <i class="fab fa-github" style="font-size: 2.2vh"></i>
+      <AppIcon name="github" style="font-size: 2.2vh" />
     </a>
 
     <!-- Rotate Prompt Component -->
@@ -147,6 +147,7 @@ import { ref, onMounted, onUnmounted, computed } from 'vue';
 import { PianoEngine, toneAudio } from '@/services/pianoEngine';
 import { sheets, getSheetNames, reloadSheets, getAllSheets, loadSheetByKey } from '@/data/sheets';
 import PianistHands from './PianistHands.vue';
+import AppIcon from './AppIcon.vue';
 import ControlPanel from './ControlPanel.vue';
 import ProgressBar from './ProgressBar.vue';
 import RotatePrompt from './RotatePrompt.vue';

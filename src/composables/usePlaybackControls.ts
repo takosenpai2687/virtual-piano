@@ -24,10 +24,9 @@ export function usePlaybackControls() {
   });
 
   const volumeIcon = computed(() => {
-    if (volume.value === 0) return 'fa-volume-off';
-    if (volume.value < 0.33) return 'fa-volume-down';
-    if (volume.value < 0.66) return 'fa-volume-down';
-    return 'fa-volume-up';
+    if (volume.value === 0) return 'volume-off';
+    if (volume.value < 0.66) return 'volume-down';
+    return 'volume-up';
   });
 
   const playModeIcon = computed(() => {
@@ -35,9 +34,9 @@ export function usePlaybackControls() {
       case 'single':
         return { type: 'svg', icon: 'single-loop' };
       case 'list':
-        return { type: 'fa', icon: 'fa-sync-alt' };
+        return { type: 'icon', icon: 'sync-alt' };
       case 'random':
-        return { type: 'fa', icon: 'fa-random' };
+        return { type: 'icon', icon: 'random' };
       default:
         return { type: 'svg', icon: 'single-loop' };
     }

@@ -5,7 +5,7 @@
       class="bg-gradient-to-r from-pink-600 to-red-600 hover:from-pink-500 hover:to-red-500 text-white rounded-full shadow-lg font-extrabold transition-all flex items-center active:scale-95"
       style="padding: 0.5rem 1rem; font-size: 0.875rem"
     >
-      <i class="fas fa-upload" style="margin-right: 0.5rem"></i>
+      <AppIcon name="upload" style="margin-right: 0.5rem" />
       {{ showUpload ? 'Hide' : 'Upload' }}
     </button>
 
@@ -48,7 +48,7 @@
         class="bg-red-100 border border-red-400 text-red-700 rounded"
         style="margin-top: 0.75rem; padding: 0.75rem"
       >
-        <i class="fas fa-exclamation-triangle" style="margin-right: 0.5rem"></i>
+        <AppIcon name="exclamation-triangle" style="margin-right: 0.5rem" />
         {{ error }}
       </div>
     </div>
@@ -57,6 +57,7 @@
 
 <script setup lang="ts">
 import { ref } from 'vue';
+import AppIcon from './AppIcon.vue';
 import { MidiConverter } from '@/services/midiConverter';
 import type { MidiNote } from '@/types/piano';
 
