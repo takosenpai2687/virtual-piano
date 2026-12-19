@@ -85,6 +85,16 @@ export function createKeyboard(scene: T.Scene, shade?: (material: T.MeshPhysical
     roughness: 0.92,
     metalness: 0.05
   });
+  // The second attachment carries only skin depth and diffusion weight.
+  if (shade)
+    keybedMat.onBeforeCompile = (shader) => {
+      shader.fragmentShader =
+        'layout(location=1) out vec4 skinInfo;\n' +
+        shader.fragmentShader.replace(
+          '#include <opaque_fragment>',
+          '#include <opaque_fragment>\n skinInfo=vec4(0.);'
+        );
+    };
   const keybed = new T.Mesh(keybedGeom, keybedMat);
   keybed.position.set(bedCenter, (length + 0.04) / 2, -0.68);
   keybed.receiveShadow = true;
@@ -101,6 +111,8 @@ export function createKeyboard(scene: T.Scene, shade?: (material: T.MeshPhysical
     const material = new T.MeshPhysicalMaterial({
       color: black ? ebony : ivory,
       roughness: black ? 0.39 : 0.54,
+      anisotropy: black ? 0.17 : 0,
+      anisotropyRotation: Math.PI / 2,
       metalness: 0,
       clearcoat: black ? 0.09 : 0.025,
       clearcoatRoughness: black ? 0.32 : 0.48,

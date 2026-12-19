@@ -30,6 +30,7 @@ export function useWaveAnimation(waveColor: string) {
     let time = 0;
 
     const drawWave = () => {
+      if (waveCanvasRef.value !== waveCtx.canvas) return;
       waveCtx.clearRect(0, 0, width, height);
 
       time += 0.02;

@@ -1,3 +1,4 @@
+import type { FluidFx } from './fluidFx';
 import { CHEEK_WIDTH, LEFT_EDGE, RIGHT_EDGE, createKeyboard, length } from './keyboard';
 import { createRig } from './rig';
 import * as T from 'three';
@@ -16,13 +17,8 @@ import { KEYBOARD_HEIGHT_RATIO, PIANO_BOTTOM_RATIO, type MidiNote } from '../typ
 const STAGE_RATIO = 0.42;
 const CAM_HEIGHT = 34;
 
-export async function createStage(canvas: HTMLCanvasElement) {
-  const renderer = new T.WebGLRenderer({
-    canvas,
-    alpha: true,
-    antialias: true,
-    powerPreference: 'high-performance'
-  });
+export async function createStage(fx: FluidFx) {
+  const { renderer } = fx;
   renderer.setClearColor(0x000000, 0);
   renderer.toneMapping = T.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 0.82;
@@ -30,17 +26,21 @@ export async function createStage(canvas: HTMLCanvasElement) {
   renderer.shadowMap.type = T.PCFShadowMap;
 
   const scene = new T.Scene();
-  const studio = createStudio(scene, renderer);
+  const studio = createStudio(scene, fx);
 
   // Build the 88-key 3D keyboard immediately so first paint never waits for pianist.glb.
   const keyboard = createKeyboard(scene, studio.shadeKey);
   let rig: ReturnType<typeof createRig> | null = null;
   let disposed = false;
+  let modelChanged = false;
+  // A manual note may finish fading after the last key-up event.
+  let fading = false;
   new GLTFLoader()
     .loadAsync('/pianist.glb')
     .then((asset) => {
       if (disposed) return;
       rig = createRig(scene, asset.scene, studio.shadeSkin);
+      modelChanged = true;
     })
     .catch((err) => {
       console.warn('Hand model unavailable; 3D keyboard remains active', err);
@@ -131,8 +131,9 @@ export async function createStage(canvas: HTMLCanvasElement) {
       keyboard.prepare(notes);
       prepareFeedback(notes);
     },
+    present: studio.present,
     hasUpdates() {
-      return edits.length > 0;
+      return fading || modelChanged || edits.length > 0;
     },
     render(
       t: number,
@@ -145,8 +146,7 @@ export async function createStage(canvas: HTMLCanvasElement) {
       if (w !== width || h !== height) {
         width = w;
         height = h;
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-        renderer.setSize(w, Math.round(h * STAGE_RATIO), false);
+        studio.resize(w, Math.round(h * STAGE_RATIO));
         updateCameraFrustum();
       }
       // Do not replace the current gesture under a moving hand.
@@ -157,6 +157,8 @@ export async function createStage(canvas: HTMLCanvasElement) {
           applyEdit(plan, edit.pair, edit.t);
           return false;
         });
+      fading = !showHands && fx.flareVecs.some((flare) => flare.w > 0);
+      modelChanged = false;
       keyboard.update(showHands ? t : -Infinity, pressed);
       rig?.visible(showHands);
       const poses = showHands && rig ? sampleHands(plan, t) : undefined;
@@ -170,7 +172,6 @@ export async function createStage(canvas: HTMLCanvasElement) {
       rig?.dispose();
       keyboard.dispose();
       studio.dispose();
-      renderer.dispose();
     }
   };
 }

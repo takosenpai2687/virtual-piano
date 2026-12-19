@@ -1,11 +1,4 @@
 <template>
-  <canvas
-    v-show="enabled && rendered"
-    ref="surface"
-    aria-hidden="true"
-    class="fixed bottom-0 left-0 pointer-events-none z-20 w-full"
-    style="height: 42%"
-  />
   <div
     v-if="rendered && enabled && !visible && !mobile"
     class="fixed bottom-0 left-0 w-full pointer-events-none z-20 font-semibold text-center"
@@ -45,9 +38,10 @@
   </button>
 </template>
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, watch, computed, toRaw } from 'vue';
+import { ref, onUnmounted, watch, computed, toRaw } from 'vue';
 import { MIN_MIDI_KEY, midiKeyToNote, type KeyboardRect, type MidiNote } from '../types/piano';
 import type { createStage } from '../performance/stage';
+import type { FluidFx } from '../performance/fluidFx';
 const props = defineProps<{
   notes: MidiNote[];
   playing: boolean;
@@ -55,7 +49,7 @@ const props = defineProps<{
   keys: KeyboardRect[];
   mobile: boolean;
 }>();
-const surface = ref<HTMLCanvasElement>();
+let pipeline: FluidFx | null = null;
 const enabled = ref(localStorage.getItem('pianistHands') !== 'off');
 const ready = ref(false),
   rendered = ref(false),
@@ -71,14 +65,14 @@ function prepare() {
   stage?.prepare(toRaw(props.notes));
 }
 function start() {
-  if (!surface.value || !enabled.value || stage) return Promise.resolve();
+  if (!pipeline || !enabled.value || stage) return Promise.resolve();
   if (loading) return loading;
   loading = (async () => {
     try {
       const { createStage } = await import('../performance/stage');
-      if (!surface.value) return;
-      const s = await createStage(surface.value);
-      if (!surface.value) {
+      if (!pipeline) return;
+      const s = await createStage(pipeline);
+      if (!pipeline) {
         s.dispose();
         return;
       }
@@ -94,7 +88,9 @@ function start() {
   })();
   return loading;
 }
-function waitReady() {
+function waitReady(fx: FluidFx | null) {
+  pipeline = fx;
+  if (!fx) failed.value = true;
   return start();
 }
 let last = -1,
@@ -112,8 +108,10 @@ function draw(t: number, width: number, height: number, pressed: Set<number>) {
     previousKeys === keyState &&
     previousVisible === visible.value &&
     (props.playing || !stage.hasUpdates())
-  )
+  ) {
+    stage.present();
     return true;
+  }
   previousKeys = keyState;
   previousVisible = visible.value;
   try {
@@ -143,8 +141,11 @@ watch(
     prepare();
   }
 );
-onMounted(start);
-onUnmounted(() => stage?.dispose());
+
+onUnmounted(() => {
+  pipeline = null;
+  stage?.dispose();
+});
 </script>
 
 <style scoped>

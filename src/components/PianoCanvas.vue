@@ -1,7 +1,7 @@
 <template>
   <div class="fixed inset-0 bg-gray-900 overflow-hidden select-none">
     <!-- Star Background Component -->
-    <StarBackground />
+    <StarBackground v-if="!fluidReady" />
 
     <!-- GPU Navier-Stokes Fluid, Swirling Particles & HDR Bloom Layer -->
     <canvas ref="fluidCanvasRef" class="fluid-fx-canvas"></canvas>
@@ -57,12 +57,7 @@
           updateVolume();
         }
       "
-      @sheet-change="
-        (key) => {
-          selectedSheetKey = key;
-          onSheetChange();
-        }
-      "
+      @sheet-change="onSheetChange"
       @delete-sheet="deleteCustomSheet"
       @cycle-play-mode="cyclePlayMode"
       @notes-converted="onNotesConverted"
@@ -78,6 +73,13 @@
       @seek="setTime"
     />
 
+    <div v-if="loadingScore" class="score-loading" role="status">
+      <span aria-hidden="true"
+        ><i v-for="n in 5" :key="n" :style="{ animationDelay: n * -110 + 'ms' }"></i
+      ></span>
+      Loading MIDI…
+    </div>
+
     <!-- Debug Text -->
     <div
       v-if="
@@ -85,7 +87,7 @@
         !isPlaying &&
         (playbackTime === 0 || debugText !== 'PRESS PLAY BUTTON OR SPACE')
       "
-      class="fixed top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 text-white/20 font-bold z-0 pointer-events-none select-none tracking-widest whitespace-nowrap"
+      class="fixed top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 text-white/20 font-bold z-20 pointer-events-none select-none tracking-widest whitespace-nowrap"
       style="font-size: 2.5rem"
     >
       {{ debugText }}
@@ -108,6 +110,62 @@
 </template>
 
 <style scoped>
+.score-loading {
+  position: fixed;
+  top: 40%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 30;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 19px;
+  border: 1px solid #ffffff24;
+  border-radius: 24px;
+  background: #131827eb;
+  color: #f7f5ff;
+  font:
+    600 14px system-ui,
+    sans-serif;
+  white-space: nowrap;
+  animation: score-appear 120ms ease-out;
+}
+.score-loading span {
+  display: flex;
+  gap: 3px;
+  align-items: center;
+}
+.score-loading i {
+  width: 3px;
+  height: 18px;
+  border-radius: 2px;
+  background: #ff648d;
+  animation: score-wave 750ms ease-in-out infinite alternate;
+}
+@keyframes score-wave {
+  from {
+    transform: scaleY(0.25);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+@keyframes score-appear {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .score-loading,
+  .score-loading i {
+    animation: none;
+  }
+  .score-loading i:nth-child(even) {
+    height: 10px;
+  }
+}
+
 /* GitHub Link Styles */
 .github-link {
   transition: all 0.3s ease;
@@ -143,9 +201,9 @@
 </style>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, computed } from 'vue';
+import { ref, onMounted, onUnmounted } from 'vue';
 import { PianoEngine, toneAudio } from '@/services/pianoEngine';
-import { sheets, getSheetNames, reloadSheets, getAllSheets, loadSheetByKey } from '@/data/sheets';
+import { getSheetNames, reloadSheets, getAllSheets, loadSheetByKey } from '@/data/sheets';
 import PianistHands from './PianistHands.vue';
 import AppIcon from './AppIcon.vue';
 import ControlPanel from './ControlPanel.vue';
@@ -243,17 +301,12 @@ const {
 } = playbackControls;
 
 // Initialize wave animation composable
+let waveFallback = false;
 const waveAnimation = useWaveAnimation(WAVE_COLOR);
 const { waveCanvasRef, initWaveCanvas, animateWaves, stopWaveAnimation, repositionWave } =
   waveAnimation;
 
 const sheetKeys = ref(getSheetNames());
-const currentSheet = computed(() => {
-  if (customSheet.value) return customSheet.value;
-  const allSheets = getAllSheets();
-  return allSheets[selectedSheetKey.value];
-});
-
 let ctx: CanvasRenderingContext2D | null = null;
 let engine: PianoEngine;
 let keyboardRects = ref<KeyboardRect[]>([]);
@@ -271,36 +324,20 @@ let noteVisualization: ReturnType<typeof useNoteVisualization>;
 let keyboardInteraction: ReturnType<typeof useKeyboardInteraction>;
 let handleKeyDown: ((e: KeyboardEvent) => void) | null = null;
 
-const onSheetChange = async () => {
+const onSheetChange = (key: string) => {
   customSheet.value = null;
-  // Save the selected sheet to localStorage
-  localStorage.setItem('selectedSheetKey', selectedSheetKey.value);
-  await reset();
+  selectedSheetKey.value = key;
+  localStorage.setItem('selectedSheetKey', key);
+  reset();
 };
 
-const onNotesConverted = async (notes: MidiNote[], fileName: string, autoPlay?: boolean) => {
-  // Generate a unique key for this custom sheet
-  const sheetKey = `custom_${fileName.replace(/[^a-zA-Z0-9]/g, '_')}`;
-
-  customSheet.value = {
-    name: fileName,
-    notes: notes
-  };
-
-  // Update selected sheet key to show it in the dropdown
-  selectedSheetKey.value = sheetKey;
-  // Save the selected sheet to localStorage
-  localStorage.setItem('selectedSheetKey', sheetKey);
-
-  await reset();
-
-  // Auto-play if requested
-  if (autoPlay) {
-    // Small delay to ensure everything is initialized
-    setTimeout(() => {
-      play();
-    }, 100);
-  }
+const onNotesConverted = (notes: MidiNote[], fileName: string, autoPlay?: boolean) => {
+  const key = `custom_${fileName.replace(/[^a-zA-Z0-9]/g, '_')}`;
+  customSheet.value = { name: fileName, notes };
+  selectedSheetKey.value = key;
+  localStorage.setItem('selectedSheetKey', key);
+  reset();
+  if (autoPlay) void play();
 };
 
 const onSheetSaved = () => {
@@ -370,12 +407,7 @@ const deleteCustomSheet = async () => {
       nextKey = sheetKeys.value[0];
     }
 
-    // Update selection and reset
-    selectedSheetKey.value = nextKey;
-    // Save the new selection to localStorage
-    localStorage.setItem('selectedSheetKey', nextKey);
-    customSheet.value = null;
-    await reset();
+    onSheetChange(nextKey);
   } catch (err) {
     console.error('Failed to delete sheet:', err);
   }
@@ -404,62 +436,75 @@ const calcTotalDuration = () => {
 };
 
 let pendingPlay: symbol | null = null;
-const reset = async () => {
+const loadingScore = ref(false);
+let loadingTimer: ReturnType<typeof setTimeout> | undefined;
+function hideScoreLoading() {
+  clearTimeout(loadingTimer);
+  loadingTimer = undefined;
+  loadingScore.value = false;
+}
+
+let scoreRequest: symbol | null = null;
+let scoreReady: Promise<void> | null = null;
+const scheduledAttacks = new Set<ReturnType<typeof setTimeout>>();
+
+function cancelNotes() {
+  scheduledAttacks.forEach((timer) => clearTimeout(timer));
+  scheduledAttacks.clear();
+  activeNoteTimeouts.forEach((timer) => clearTimeout(timer));
+  activeNoteTimeouts.clear();
+  keyboardInteraction?.cleanup();
+  engine.clearCurrentKeys();
+  toneAudio.stopAllNotes();
+}
+
+const reset = (showLoading = true) => {
   pendingPlay = null;
   isPlaying.value = false;
   playbackTime.value = 0;
   lastFrameTime = 0;
-  engine.clearCurrentKeys();
-
-  // Clear all active note timeouts
-  activeNoteTimeouts.forEach((timeout) => clearTimeout(timeout));
-  activeNoteTimeouts.clear();
-
-  // Clear keyboard interaction timeouts
-  if (keyboardInteraction) {
-    keyboardInteraction.cleanup();
-  }
-
-  // Clear fluid canvas, waves, flares and particles when switching songs or stopping
+  cancelNotes();
   fluidFx?.clear();
-
-  await initSheet();
+  void initSheet(showLoading);
 };
 
-const stop = async () => {
-  pause();
-  await reset();
+const stop = () => {
+  reset(false);
+  debugText.value = 'PAUSED';
 };
 
-const initSheet = async () => {
-  if (!currentSheet.value) return;
-
-  // Lazy load MIDI notes if not already loaded (empty notes array means not loaded yet)
-  if (currentSheet.value.notes.length === 0 && !selectedSheetKey.value.startsWith('custom_')) {
-    console.log(`Lazy loading MIDI file: ${selectedSheetKey.value}`);
-    const loadedSheet = await loadSheetByKey(selectedSheetKey.value);
-    if (!loadedSheet || loadedSheet.notes.length === 0) {
-      console.error(`Failed to load sheet: ${selectedSheetKey.value}`);
+// Invalidate the previous score synchronously. Even A → B → A can finish
+// out of order, so compare request identities rather than just song keys.
+function initSheet(showLoading = true) {
+  const request = (scoreRequest = Symbol());
+  const key = selectedSheetKey.value;
+  midiNotes.value = [];
+  calcTotalDuration();
+  hideScoreLoading();
+  debugText.value = '';
+  const source = customSheet.value ?? getAllSheets()[key];
+  const needsFetch = !source?.notes.length && !isCustomSheet(key);
+  // The initial screen has its own progress indicator. Skip fast switches.
+  if (showLoading && needsFetch) {
+    loadingTimer = setTimeout(() => {
+      loadingScore.value = true;
+    }, 180);
+  }
+  const load = needsFetch ? loadSheetByKey(key) : Promise.resolve(source);
+  scoreReady = load.then((sheet) => {
+    if (scoreRequest !== request) return;
+    hideScoreLoading();
+    if (!sheet?.notes.length) {
+      scoreReady = null;
+      debugText.value = 'MIDI UNAVAILABLE · PRESS PLAY TO RETRY';
       return;
     }
-    // After loading, reloadSheets to update the sheets object
-    reloadSheets();
-  }
-
-  // Re-fetch currentSheet after potential loading
-  const sheet = customSheet.value || getAllSheets()[selectedSheetKey.value];
-  if (!sheet || sheet.notes.length === 0) {
-    console.error(`Sheet not available after loading: ${selectedSheetKey.value}`);
-    return;
-  }
-
-  // Use original MIDI velocities without normalization
-  midiNotes.value = [...sheet.notes];
-  // Sort notes by time
-  midiNotes.value.sort((a, b) => a.TimeMs - b.TimeMs);
-
-  calcTotalDuration();
-};
+    midiNotes.value = [...sheet.notes].sort((a, b) => a.TimeMs - b.TimeMs);
+    calcTotalDuration();
+    if (!debugText.value && !pendingPlay) debugText.value = 'PRESS PLAY BUTTON OR SPACE';
+  });
+  return scoreReady;
+}
 
 const togglePlayPause = () => {
   if (isPlaying.value || pendingPlay) {
@@ -472,7 +517,10 @@ const togglePlayPause = () => {
 const play = async () => {
   const request = (pendingPlay = Symbol());
   try {
-    await toneAudio.startAudioContext();
+    // Unlock audio within the user gesture, but never start the clock
+    // until the selected score and the audio context are both ready.
+    await Promise.all([toneAudio.startAudioContext(), scoreReady ?? initSheet()]);
+    if (pendingPlay !== request || !midiNotes.value.length) return;
     if (!toneAudio.samplesReady) {
       debugText.value = 'LOADING PIANO…';
       await Tone.loaded();
@@ -497,6 +545,7 @@ const play = async () => {
 };
 
 const pause = () => {
+  hideScoreLoading();
   pendingPlay = null;
   debugText.value = 'PAUSED';
   isPlaying.value = false;
@@ -506,70 +555,31 @@ const getNextSheetKey = (): string | null => {
   return playbackControls.getNextSheetKey(sheetKeys.value, selectedSheetKey.value);
 };
 
-const previousSong = async () => {
-  // Pop from history to go to previous song
-  if (songHistory.value.length > 0) {
-    const previousKey = songHistory.value.pop()!;
-    selectedSheetKey.value = previousKey;
-    localStorage.setItem('selectedSheetKey', previousKey);
-    customSheet.value = null;
-    await reset();
-    setTimeout(() => play(), 100);
-  } else {
-    // If no history, go to first song in list
-    const allKeys = sheetKeys.value;
-    if (allKeys.length > 0) {
-      const firstKey = allKeys[0];
-      if (firstKey !== selectedSheetKey.value) {
-        selectedSheetKey.value = firstKey;
-        localStorage.setItem('selectedSheetKey', firstKey);
-        customSheet.value = null;
-        await reset();
-        setTimeout(() => play(), 100);
-      }
-    }
-  }
+const previousSong = () => {
+  const key = songHistory.value.pop() ?? sheetKeys.value[0];
+  if (!key || key === selectedSheetKey.value) return;
+  onSheetChange(key);
+  void play();
 };
 
-const nextSong = async () => {
-  // Manual next button should always go to next song in list, regardless of play mode
-  const allKeys = sheetKeys.value;
-  if (allKeys.length === 0) return;
-
-  const currentIndex = allKeys.indexOf(selectedSheetKey.value);
-  const nextIndex = (currentIndex + 1) % allKeys.length;
-  const nextKey = allKeys[nextIndex];
-
-  if (nextKey === selectedSheetKey.value) {
+function advanceTo(key: string | null) {
+  if (!key) return;
+  if (key === selectedSheetKey.value) {
     playbackTime.value = 0;
-    play();
   } else {
     songHistory.value.push(selectedSheetKey.value);
-    selectedSheetKey.value = nextKey;
-    localStorage.setItem('selectedSheetKey', nextKey);
-    customSheet.value = null;
-    await reset();
-    setTimeout(() => play(), 100);
+    onSheetChange(key);
   }
+  void play();
+}
+
+// Manual navigation follows the list. Automatic navigation respects repeat/shuffle.
+const nextSong = () => {
+  const keys = sheetKeys.value;
+  if (keys.length) advanceTo(keys[(keys.indexOf(selectedSheetKey.value) + 1) % keys.length]);
 };
 
-const playNextSong = async () => {
-  // Auto-play next song respects the play mode
-  const nextKey = getNextSheetKey();
-  if (!nextKey) return;
-
-  if (nextKey === selectedSheetKey.value) {
-    playbackTime.value = 0;
-    play();
-  } else {
-    songHistory.value.push(selectedSheetKey.value);
-    selectedSheetKey.value = nextKey;
-    localStorage.setItem('selectedSheetKey', nextKey);
-    customSheet.value = null;
-    await reset();
-    setTimeout(() => play(), 100);
-  }
-};
+const playNextSong = () => advanceTo(getNextSheetKey());
 
 const playNotesInTimeRange = (fromTime: number, toTime: number) => {
   // Find and play all notes that should trigger in this time range
@@ -592,7 +602,8 @@ const playNotesInTimeRange = (fromTime: number, toTime: number) => {
       const delayMs = Math.max(0, (noteStartTime - fromTime) / playbackSpeed.value);
 
       // Schedule the note to play at the correct time
-      setTimeout(() => {
+      const attack = setTimeout(() => {
+        scheduledAttacks.delete(attack);
         engine.addCurrentKey(midiKey);
         engine.playSound(midiKey, vel);
 
@@ -610,6 +621,7 @@ const playNotesInTimeRange = (fromTime: number, toTime: number) => {
         }
         activeNoteTimeouts.set(midiKey, timeout);
       }, delayMs);
+      scheduledAttacks.add(attack);
     }
   }
 };
@@ -647,10 +659,10 @@ const triggerManualPlayEffects = (midiKey: number) => {
   }
 
   // Add key glow effect
-  particleEffects.addKeyGlowEffect(keyIndex, color);
+  if (fallbackDrawn) particleEffects.addKeyGlowEffect(keyIndex, color);
 
   // Trigger music reactive effects
-  backgroundEffects.triggerMusicReaction(color);
+  if (!fluidFx) backgroundEffects.triggerMusicReaction(color);
 };
 
 const drawKey = (r: KeyboardRect, currentKeysSet: Set<number>) => {
@@ -952,20 +964,21 @@ const removeShadow = () => {
   ctx.shadowOffsetY = 0;
 };
 
+let fallbackDrawn = false;
 let advancedTo = -1;
 let advancedBy = 0;
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 const update = () => {
   if (!ctx || !canvasRef.value) return;
 
-  ctx.clearRect(0, 0, canvasRef.value.width, canvasRef.value.height);
-  ctx.fillStyle = BG_COLOR;
-  ctx.fillRect(0, 0, canvasRef.value.width, canvasRef.value.height);
+  if (!fluidFx || fallbackDrawn) ctx.clearRect(0, 0, canvasRef.value.width, canvasRef.value.height);
+  if (!fluidFx) {
+    ctx.fillStyle = BG_COLOR;
+    ctx.fillRect(0, 0, canvasRef.value.width, canvasRef.value.height);
 
-  engine.updateVolumes(true);
-
-  // Draw background effects first (behind everything)
-  backgroundEffects.drawBackgroundEffects();
+    // Draw background effects first (behind everything)
+    backgroundEffects.drawBackgroundEffects();
+  }
 
   // Use song time for note animation. A pause holds the current trail, and
   // seeking draws the new position without carrying any old pixels along.
@@ -1015,7 +1028,7 @@ const update = () => {
       }
     }
 
-    if (isPlaying.value && isHitting) {
+    if (fallbackDrawn && isPlaying.value && isHitting) {
       particleEffects.addKeyGlowEffect(bubble.keyboardRectIndex, bubble.color);
     }
   });
@@ -1045,12 +1058,15 @@ const update = () => {
     lastFrameTime = currentTime;
 
     // Update all particle effects
-    particleEffects.updateSmokeParticles(deltaMs);
-    particleEffects.updateSparkParticles(deltaMs);
-    particleEffects.updateKeyGlowEffects(deltaMs);
-    backgroundEffects.updateBackgroundWaves(deltaMs);
-    backgroundEffects.updateFloatingParticles(deltaMs);
-    backgroundEffects.updateMusicReactiveEffects(deltaMs);
+    if (!fluidFx) {
+      particleEffects.updateSmokeParticles(deltaMs);
+      particleEffects.updateSparkParticles(deltaMs);
+
+      backgroundEffects.updateBackgroundWaves(deltaMs);
+      backgroundEffects.updateFloatingParticles(deltaMs);
+      backgroundEffects.updateMusicReactiveEffects(deltaMs);
+    }
+    if (fallbackDrawn) particleEffects.updateKeyGlowEffects(deltaMs);
 
     // Update playback time
     const previousTime = playbackTime.value;
@@ -1071,12 +1087,15 @@ const update = () => {
   } else {
     lastFrameTime = 0;
     // Still update particles even when paused
-    particleEffects.updateSmokeParticles(16);
-    particleEffects.updateSparkParticles(16);
-    particleEffects.updateKeyGlowEffects(16);
-    backgroundEffects.updateBackgroundWaves(16);
-    backgroundEffects.updateFloatingParticles(16);
-    backgroundEffects.updateMusicReactiveEffects(16);
+    if (!fluidFx) {
+      particleEffects.updateSmokeParticles(16);
+      particleEffects.updateSparkParticles(16);
+
+      backgroundEffects.updateBackgroundWaves(16);
+      backgroundEffects.updateFloatingParticles(16);
+      backgroundEffects.updateMusicReactiveEffects(16);
+    }
+    if (fallbackDrawn) particleEffects.updateKeyGlowEffects(16);
   }
 
   // Draw 2D fallback particles only when WebGL fluid FX is unavailable
@@ -1085,17 +1104,14 @@ const update = () => {
     particleEffects.drawSparkParticles();
   }
 
-  // Cache current keys as a Set for faster lookup
-  const currentKeysSet = new Set(engine.getCurrentKeys());
-
-  if (
-    !hands.value?.draw(
-      playbackTime.value,
-      canvasWidth.value,
-      canvasHeight.value,
-      keyboardInteraction?.manualKeys() ?? new Set<number>()
-    )
-  ) {
+  fallbackDrawn = !hands.value?.draw(
+    playbackTime.value,
+    canvasWidth.value,
+    canvasHeight.value,
+    keyboardInteraction?.manualKeys() ?? new Set<number>()
+  );
+  if (fallbackDrawn) {
+    const currentKeysSet = new Set(engine.getCurrentKeys());
     keyboardRects.value.forEach((r) => {
       if (!r.isBlack) drawKey(r, currentKeysSet);
     });
@@ -1125,14 +1141,14 @@ const onResize = () => {
   calcTotalDuration();
 
   // Reinitialize floating particles for new screen size
-  if (backgroundEffects) {
+  if (waveFallback && backgroundEffects) {
     backgroundEffects.initFloatingParticles();
   }
 
   // Reinitialize and reposition wave canvas / fluid FX canvas
   if (fluidFx) {
-    fluidFx.resize(canvasWidth.value, Math.round(pianoY.value));
-  } else if (waveAnimation && waveCanvasRef.value) {
+    fluidFx.resize(canvasWidth.value, Math.round(pianoY.value), canvasHeight.value);
+  } else if (waveFallback && waveCanvasRef.value) {
     repositionWave(pianoY.value);
   }
 
@@ -1205,9 +1221,8 @@ onMounted(async () => {
   onResize();
   loadSavedSelection();
   bootStep(52, 'Reading score');
-  await initSheet();
+  await initSheet(false);
   bootStep(78, 'Lighting stage');
-  backgroundEffects.initFloatingParticles();
 
   // Initialize GPU Navier-Stokes fluid + swirling particle + bloom canvas
   if (fluidCanvasRef.value) {
@@ -1216,14 +1231,17 @@ onMounted(async () => {
       if (!module) throw new Error('Could not load effects');
       const { createFluidFx } = module;
       fluidFx = createFluidFx(fluidCanvasRef.value);
-      fluidFx.resize(canvasWidth.value, Math.round(pianoY.value));
+      fluidFx.resize(canvasWidth.value, Math.round(pianoY.value), canvasHeight.value);
       fluidReady.value = true;
     } catch (err) {
       console.warn('Fluid FX unavailable, falling back to 2D wave', err);
-      initWaveCanvas(pianoY.value);
-      animateWaves();
+      fluidFx?.dispose();
+      fluidFx = null;
     }
-  } else {
+  }
+  if (!fluidFx) {
+    waveFallback = true;
+    backgroundEffects.initFloatingParticles();
     initWaveCanvas(pianoY.value);
     animateWaves();
   }
@@ -1247,13 +1265,9 @@ onMounted(async () => {
   document.addEventListener('visibilitychange', handleVisibilityChange);
 
   // Watch for resize to update canvas dimensions
-  const resizeWatcher = () => {
-    onResize();
-  };
-  canvasWidth.value && canvasHeight.value; // Touch refs to create reactive dependency
-  window.addEventListener('resize', resizeWatcher);
+  window.addEventListener('resize', onResize);
 
-  await hands.value?.waitReady();
+  await hands.value?.waitReady(fluidFx);
   update();
   requestAnimationFrame(() => bootStep(100, 'Ready'));
 });
@@ -1273,22 +1287,15 @@ onUnmounted(() => {
   }
 
   // Stop wave animation & dispose GPU fluid FX
-  if (waveAnimation) {
-    stopWaveAnimation();
-  }
+  stopWaveAnimation();
   if (fluidFx) {
     fluidFx.dispose();
     fluidFx = null;
   }
 
-  // Clear all active note timeouts
-  activeNoteTimeouts.forEach((timeout) => clearTimeout(timeout));
-  activeNoteTimeouts.clear();
-
-  // Cleanup keyboard interaction
-  if (keyboardInteraction) {
-    keyboardInteraction.cleanup();
-  }
+  hideScoreLoading();
+  scoreRequest = null;
+  cancelNotes();
 
   // Cleanup device detection listeners
   cleanupDeviceListeners();
@@ -1405,7 +1412,7 @@ onUnmounted(() => {
   top: 0;
   left: 0;
   width: 100%;
-  height: 76%;
+  height: 100%;
   z-index: 12;
   pointer-events: none;
   user-select: none;

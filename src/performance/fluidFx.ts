@@ -215,7 +215,7 @@ const BLOOM_FINAL_FRAG = /* glsl */ `
   }
 `;
 
-const MAX_FLARES = 24;
+export const MAX_FLARES = 24;
 
 // Screen-space single scattering. Reuse the two low-resolution ray targets.
 // RGB is the incident light field. Alpha is the local density of the mist.
@@ -278,6 +278,8 @@ const DISPLAY_FRAG = /* glsl */ `
   uniform sampler2D uBloom;
   uniform sampler2D uSunrays;
   uniform sampler2D uWaveTex;
+  uniform float uSkyTime;
+  uniform sampler2D uFlow;
   uniform vec2 uDyeTexel;
   uniform float uAspect;
   uniform float uTime;
@@ -410,7 +412,23 @@ const DISPLAY_FRAG = /* glsl */ `
     float peak = max(outCol.r, max(outCol.g, outCol.b));
     // Higher body opacity so viscous fluid reads like thick liquid silk rather than faint mist
     float a = clamp(pow(peak, 0.62) * 1.48, 0.0, 0.97);
-    gl_FragColor = vec4(outCol, a);
+    // Screen-space star layers drift at different rates and bend in the flow.
+    vec2 flow = clamp(texture2D(uFlow,vUv).xy,vec2(-40.),vec2(40.));
+    vec3 sky = mix(vec3(.008,.004,.016),vec3(.087,.025,.11),
+      exp(-3.0*length((vUv-vec2(.5,.04))*vec2(uAspect,1.))));
+    for(int i=0;i<3;i++){
+      float layer=float(i);
+      vec2 q=(vUv+flow*(.00005+.00004*layer))*vec2(uAspect,1.)*(26.-7.*layer);
+      q.y-=uSkyTime*(.024+.019*layer);
+      vec2 cell=floor(q);
+      float seed=hash11(dot(cell,vec2(131.,37.))+layer*13.);
+      vec2 delta=fract(q)-.2-.6*vec2(hash11(seed*93.),hash11(seed*58.));
+      float r=dot(delta,delta);
+      float pulse=.8+.2*sin(seed*79.+uSkyTime*.75);
+      sky+=mix(vec3(.48,.55,1.),vec3(1.,.66,.84),hash11(seed*231.))*pulse*step(.86,seed)
+        *(.46*exp(-r*(1550.+layer*450.))+.08*exp(-r*65.));
+    }
+    gl_FragColor = vec4(mix(sky,outCol,a),1.0);
   }
 `;
 
@@ -648,6 +666,7 @@ function sampleCurlFlow(x: number, y: number, t: number): [number, number] {
   return [psiY * 0.14, 0.14 + psiX * 0.045];
 }
 
+export type FluidFx = ReturnType<typeof createFluidFx>;
 export function createFluidFx(canvas: HTMLCanvasElement) {
   const renderer = new T.WebGLRenderer({
     canvas,
@@ -815,14 +834,15 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
     uBloom: { value: null },
     uSunrays: { value: null },
     uWaveTex: { value: waveTex },
+    uSkyTime: { value: 0 },
+    uFlow: { value: null },
     uDyeTexel: { value: new T.Vector2(1 / dyeW, 1 / dyeH) },
     uAspect: rayAspect,
     uTime: { value: 0 },
     uFlares: { value: flareVecs },
     uFlareColors: { value: flareColors }
   });
-  displayMat.transparent = true;
-  displayMat.blending = T.NormalBlending;
+  displayMat.blending = T.NoBlending;
 
   const quad = new T.Mesh(quadGeom, splatMat);
   quadScene.add(quad);
@@ -902,6 +922,7 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
   noteMesh.frustumCulled = false;
   noteScene.add(noteMesh);
 
+  let fieldBottom = 0;
   let width = 0;
   let height = 0;
   let aspect = 16 / 9;
@@ -1129,6 +1150,9 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
   }
 
   return {
+    renderer,
+    flareVecs,
+    flareColors,
     clear() {
       const targets = [
         velocity.read,
@@ -1160,20 +1184,28 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
       pAlpha.fill(0);
       pGeom.attributes.aAlpha.needsUpdate = true;
     },
-    resize(w: number, h: number) {
-      if (w === width && h === height) return;
+    resize(w: number, h: number, fullHeight: number) {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (
+        w === width &&
+        h === height &&
+        fieldBottom === fullHeight - h &&
+        dpr === renderer.getPixelRatio()
+      )
+        return;
       width = w;
       height = h;
       aspect = w / Math.max(1, h);
       rayAspect.value = aspect;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       renderer.setPixelRatio(dpr);
-      renderer.setSize(w, h, false);
+      renderer.setSize(w, fullHeight, false);
+      fieldBottom = fullHeight - h;
       pMat.uniforms.uPixelRatio.value = dpr;
       noteMat.uniforms.uDpr.value = dpr;
       noteMat.uniforms.uViewport.value.set(w, h);
     },
     setNotes(bubbles: Bubble[], w: number, pianoY: number, trail: number, songSeconds: number) {
+      displayMat.uniforms.uSkyTime.value = songSeconds;
       noteMat.uniforms.uTime.value = songSeconds;
       if (w <= 0 || pianoY <= 0) {
         noteGeom.instanceCount = 0;
@@ -1300,6 +1332,8 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
       // 9. Render Pavel 3D-shaded fluid + Saber electric edge + flares -> stardust -> ice-crystal notes
       renderer.setRenderTarget(null);
       renderer.clear(true, false, false);
+      renderer.setViewport(0, fieldBottom, width, height);
+      displayMat.uniforms.uFlow.value = velocity.read.texture;
       displayMat.uniforms.uDye.value = dye.read.texture;
       displayMat.uniforms.uBloom.value = bloomBase.texture;
       displayMat.uniforms.uSunrays.value = sunrays.texture;

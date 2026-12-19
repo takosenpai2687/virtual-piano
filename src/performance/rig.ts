@@ -18,16 +18,8 @@ const up = [-0.086, 0.08, 0.05, 0.02, 0.12];
 function createSkinTextures() {
   if (typeof document === 'undefined') return null;
   const size = 512;
-  const bumpCanvas = document.createElement('canvas');
-  const roughCanvas = document.createElement('canvas');
-  bumpCanvas.width = roughCanvas.width = size;
-  bumpCanvas.height = roughCanvas.height = size;
-  const bCtx = bumpCanvas.getContext('2d');
-  const rCtx = roughCanvas.getContext('2d');
-  if (!bCtx || !rCtx) return null;
-
-  const bImg = bCtx.createImageData(size, size);
-  const rImg = rCtx.createImageData(size, size);
+  // Pack bump height and roughness in the channels sampled by Three.js.
+  const texels = new Uint8Array(size * size * 4);
   // Deterministic tileable multi-frequency skin pore & fine transverse crease micro-grain.
   const hash = (x: number, y: number) => {
     const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
@@ -66,24 +58,21 @@ function createSkinTextures() {
       const bVal = Math.round(Math.max(0, Math.min(255, grain * 255)));
       // Matte-satin skin roughness (0.44..0.64) so skin never looks plastic/waxy
       const rVal = Math.round(Math.max(0, Math.min(255, (0.44 + grain * 0.2) * 255)));
-      const idx = (y * size + x) * 4;
-      bImg.data[idx] = bImg.data[idx + 1] = bImg.data[idx + 2] = bVal;
-      bImg.data[idx + 3] = 255;
-      rImg.data[idx] = rImg.data[idx + 1] = rImg.data[idx + 2] = rVal;
-      rImg.data[idx + 3] = 255;
+      const idx = ((size - 1 - y) * size + x) * 4;
+      texels[idx] = bVal;
+      texels[idx + 1] = rVal;
+      texels[idx + 2] = Math.round(255 * fine);
+      texels[idx + 3] = 255;
     }
   }
-  bCtx.putImageData(bImg, 0, 0);
-  rCtx.putImageData(rImg, 0, 0);
-
-  const bumpMap = new T.CanvasTexture(bumpCanvas);
-  const roughnessMap = new T.CanvasTexture(roughCanvas);
-  for (const tex of [bumpMap, roughnessMap]) {
-    tex.wrapS = tex.wrapT = T.RepeatWrapping;
-    tex.repeat.set(1.25, 1.25);
-    tex.needsUpdate = true;
-  }
-  return { bumpMap, roughnessMap };
+  const packed = new T.DataTexture(texels, size, size);
+  packed.wrapS = packed.wrapT = T.RepeatWrapping;
+  packed.repeat.set(1.25, 1.25);
+  packed.generateMipmaps = true;
+  packed.minFilter = T.LinearMipmapLinearFilter;
+  packed.magFilter = T.LinearFilter;
+  packed.needsUpdate = true;
+  return packed;
 }
 
 export function createRig(
@@ -104,9 +93,7 @@ export function createRig(
     specularIntensity: 0.8,
     clearcoat: 0.18,
     clearcoatRoughness: 0.34,
-    ...(skinTex
-      ? { bumpMap: skinTex.bumpMap, bumpScale: 0.16, roughnessMap: skinTex.roughnessMap }
-      : {})
+    ...(skinTex ? { bumpMap: skinTex, bumpScale: 0.14, roughnessMap: skinTex } : {})
   });
   // Restrict the clear film to keratin, leaving the skin with one diffuse
   // and one broad dielectric lobe.
@@ -118,8 +105,9 @@ export function createRig(
         `#include <common>
         attribute float aNail;
         attribute float aWarmth;
+        attribute float aTransmission;
         varying vec4 vDetail;
-        varying vec2 vTension;
+        varying vec3 vTension;
         varying float vNail;`
       )
       .replace(
@@ -130,7 +118,7 @@ export function createRig(
         vDetail.z = smoothstep(0.10, 0.80, -normal.z) * (1.0 - aNail);
         vDetail.w = float(determinant(mat3(modelMatrix)) > 0.0);
         // As the fingers curl the dorsal skin stretches over the joint.
-        vTension = vec2(aWarmth, 1.0);
+        vTension = vec3(aWarmth, 1.0,aTransmission);
         #ifdef USE_SKINNING
           vTension.y -= 0.46 * smoothstep(0.12, 0.88, 1.0 - skinMatrix[1].y);
         #endif`
@@ -141,7 +129,7 @@ export function createRig(
         `#include <common>
         varying float vNail;
         varying vec4 vDetail;
-        varying vec2 vTension;
+        varying vec3 vTension;
         uniform sampler2D skinDetailMap;`
       )
       .replace(
@@ -155,7 +143,13 @@ export function createRig(
           diffuseColor.rgb *= 1.0 - vec3(0.19,0.043,0.018)*vein;
           diffuseColor.rgb *= 1.0 - vec3(0.16,0.24,0.23)*fold;
           diffuseColor.rgb *= 1.0 - vec3(0.015,0.108,0.085)*vTension.x*vDetail.z;
-          roughnessFactor += 0.065*fold;
+          roughnessFactor += 0.065*fold + 0.045*vTension.x*vDetail.z;
+          vec2 microUv = vBumpMapUv*vec2(2.9,3.8);
+          float pore = texture2D(bumpMap,microUv).b-0.5;
+          float ridge = texture2D(bumpMap,vBumpMapUv*vec2(4.0,0.65)).r-0.5;
+          roughnessFactor += mix(0.055*pore,0.085*ridge,vNail);
+          // Absorption softens the cool vein tint below thicker tissue.
+          diffuseColor.rgb *= 1.0 - vec3(.05,.008,.0)*vein*vTension.z;
           // Pigment variations follow the skin UVs through every pose.
           float grain = texture2D(bumpMap, vBumpMapUv).r - 0.5;
           diffuseColor.rgb *= 1.0 + grain * vec3(0.10, 0.22, 0.18) * (1.0 - vNail);
@@ -165,7 +159,8 @@ export function createRig(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
         #ifdef USE_BUMPMAP
-          float relief = 0.105 * vein - 0.12 * fold;
+          float relief = 0.105 * vein - (0.09+0.08*vTension.y)*fold
+            + mix(0.046*pore,0.035*ridge,vNail);
           normal = perturbNormalArb(-vViewPosition, normal, vec2(dFdx(relief), dFdy(relief)), faceDirection);
         #endif`
       )
@@ -183,6 +178,8 @@ export function createRig(
         vec3 keyDir = directionalLights[0].direction;
         float wrap = (1.0 - vNail) * (1.0 - smoothstep(-0.3, 0.55, dot(normal, keyDir)));
         reflectedLight.indirectDiffuse *= vec3(1.0) + vec3(0.18, 0.025, -0.025) * wrap;
+        float backlight = max(0.0,-dot(normal,keyDir));
+        reflectedLight.indirectDiffuse *= 1.0 + vec3(.34,.055,.018)*vTension.z*backlight*wrap;
         #endif`
       );
   };
@@ -332,6 +329,7 @@ export function createRig(
     const probe = contactProbe(mesh, names);
     mesh.geometry = display;
     mesh.material = mat;
+    mesh.layers.enable(1); // Hand-only reflection pass.
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     mesh.frustumCulled = false;
@@ -493,8 +491,7 @@ export function createRig(
       geometry.dispose();
       mat.dispose();
       detail?.dispose();
-      skinTex?.bumpMap.dispose();
-      skinTex?.roughnessMap.dispose();
+      skinTex?.dispose();
     }
   };
 }

@@ -10,12 +10,13 @@ Play an **88-key piano** in your browser, or open a MIDI file and watch two 3D h
 
 ![A cascading diagonal run of colored notes above both 3D hands and purple swirls of light above the keys in This Game.](screenshots/this-game-run.jpg)
 
-_This Game · Animenz · 0:47 — Both hands voice chords beneath a cascading diagonal run of notes with glittering trails and fluid swirls above the keys._
+_This Game · Animenz · 0:47.950 — Both hands voice chords beneath a cascading diagonal run of notes with glittering trails and fluid swirls above the keys._
 
 ## What you can see and hear
 
-- **Hands and keys.** Each [Blender hand](docs/hand-asset.md) has 28 bones, 14 pose-driven shapes and 61,907 rendered vertices. Watch the palm open for an octave and the middle fingers curl over the keys. During 3D playback, highlights follow fingertip contact even when the audio sustains.
-- **Motion and light.** Falling notes leave trails that freeze on pause. The notes reveal a stationary glitter pattern as they pass. Key strikes send shafts of light and swirling dye through a WebGL2 fluid simulation.
+- **Hands and keys.** Each [Blender hand](docs/hand-asset.md) has 28 bones, 14 pose-driven shapes and 61,907 rendered vertices. Watch the palm open for an octave and the middle fingers curl over the keys. Skin folds respond to finger flexion. In 3D playback, a key loses its highlight when the finger lifts, even if the note sustains.
+- **Motion and light.** Falling notes leave trails that freeze on pause. The notes reveal a stationary glitter pattern as they pass. Each strike sends a plume through the fluid, stirs the star field and casts a faint tint on nearby keys and fingertips.
+- **Rendering.** A single Three.js WebGL2 renderer draws the notes, fluid, hands and keyboard. The piano and hands share an HDR render target with ACES tone mapping. A Canvas 2D fallback keeps the piano playable without WebGL2.
 - **Playback.** Choose one of 17 arrangements or upload a MIDI file. Seek, change speed from 0.5× to 2×, or play with the computer keyboard, mouse or touch. Tone.js plays Salamander Grand Piano samples.
 
 ## MIDI fingering planning
@@ -103,8 +104,9 @@ _《紅蓮華》· 3:24.659　右手同时按下 D5、F♯5 和 D6，随后从 D
 
 ## 演奏细节
 
-- **手型与触键** 每只 [Blender 手模](docs/hand-asset.md) 有 28 根骨骼、14 个形态键和 61,907 个渲染顶点。弹八度时，掌弓展开，中间几指自然弯曲。三维自动演奏时，高亮跟随指腹触键，手指离开后声音仍可延续。
-- **音符与流体** 音符下落时映出固定位置的细碎闪光，尾迹随暂停定格。每次触键都会在键盘上方激起光柱，让 WebGL2 流体随节奏卷起、扩散。
+- **手型与触键** 每只 [Blender 手模](docs/hand-asset.md) 有 28 根骨骼、14 个形态键和 61,907 个渲染顶点。弹八度时，掌弓展开，指节细纹随手指弯曲而变化。三维自动演奏时，高亮跟随指腹触键，手指离开后声音仍可延续。
+- **音符与流体** 音符下落时映出固定位置的细碎闪光，尾迹随暂停定格。触键激起的流体带动背景星尘，光柱的颜色也会映在附近的琴键和指尖上。
+- **渲染管线** 音符、流体、双手和键盘共用一个 Three.js WebGL2 渲染器。双手与琴键在同一 HDR 缓冲区中渲染，经 ACES 色调映射后合成。缺少 WebGL2 支持时，仍可使用 Canvas 2D 键盘演奏。
 - **播放与练习** 内置 17 首改编曲，支持上传 MIDI、拖动进度和 0.5× 至 2× 变速。可用电脑键盘、鼠标或触屏演奏，音源采用 Tone.js 加载的 Salamander 三角钢琴采样。
 
 ## MIDI 指法规划

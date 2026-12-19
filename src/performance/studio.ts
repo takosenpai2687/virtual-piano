@@ -1,17 +1,37 @@
+import { MAX_FLARES, type FluidFx } from './fluidFx';
 import * as T from 'three';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { createRig } from './rig';
 import { LEFT_EDGE, RIGHT_EDGE, length } from './keyboard';
 
-// Fixed world-space sampling avoids a moving noise pattern when fingers slide.
-// One unit is a white key. A spiral captures both narrow key gaps and the
-// space between fingers. Reject distant surfaces to avoid dark hand outlines.
+// One world unit is a white key. Use a fixed sampling pattern to avoid shimmer.
 const visibility = /* glsl */ `
+  uniform vec4 strikes[${MAX_FLARES}];
+  uniform vec3 strikeColors[${MAX_FLARES}];
   uniform sampler2D stageDepth;
   uniform vec4 stageBounds;
+  layout(location=1) out vec4 skinInfo;
   #ifdef KEY_SURFACE
     uniform vec4 pads[10];
+    uniform sampler2D reflectionMap;
+    uniform mat4 reflectionVP;
+    // Follow the key grain. Suppress frequencies above the pixel footprint.
+    float keyGrain(vec2 p){
+      float phase=p.x*91.0 + sin(p.y*2.5+p.x*5.0);
+      float grain=sin(phase)*(1.-smoothstep(1.,3.1,fwidth(phase)));
+      return .012*grain+.009*sin(p.x*17.+sin(p.y*3.))*sin(p.y*1.8+p.x);
+    }
+    float contactShadow(vec3 p){
+      // Short ray toward the warm key light in the overhead depth image.
+      float hit=0.;
+      for(int i=1;i<=6;i++){
+        vec3 q=p+vec3(-.047,.035,.071)*float(i);
+        float dz=10.-12.*texture2D(stageDepth,(q.xy-stageBounds.xy)*stageBounds.zw).r-q.z;
+        hit=max(hit,smoothstep(.012,.085,dz)*(1.-smoothstep(.68,1.6,dz))*(1.-float(i)*.12));
+      }
+      return 1.-.16*hit;
+    }
     // The overhead depth map cannot see underneath a fingertip. Approximate
     // its solid angle with a sphere tangent to the measured contact point.
     float padVisibility(vec3 p, vec3 n) {
@@ -26,24 +46,114 @@ const visibility = /* glsl */ `
     }
   #endif
 
+  // Integrate cosine-weighted visibility between paired horizons in
+  // three vertical slices. Orthographic view direction is world +Z.
+  float arc(float h,float a){
+    return .25*(cos(a)+2.*h*sin(a)-cos(2.*h-a));
+  }
   float stageVisibility(vec3 p, vec3 n) {
-    vec2 uv = (p.xy - stageBounds.xy) * stageBounds.zw;
-    float blocked = 0.0;
-    vec2 axis = vec2(0.966, 0.259);
-    for (int i = 0; i < 16; i++) {
-      float radius = 0.09 + float(i) * 0.043;
-      vec2 delta = radius * axis;
-      float z = 10.0 - 12.0 * texture2D(stageDepth, uv + delta * stageBounds.zw).r;
-      vec3 ray = vec3(delta, z - p.z);
-      float cosine = (dot(n, ray) - 0.025) * inversesqrt(dot(ray, ray));
-      blocked += max(cosine, 0.0) / (1.0 + 0.85 * dot(ray, ray));
-      axis = mat2(-0.73737, 0.67549, -0.67549, -0.73737) * axis;
+    vec2 uv=(p.xy-stageBounds.xy)*stageBounds.zw;
+    float sum=0.,open=0.;
+    vec2 axis=vec2(.966,.259);
+    for(int i=0;i<3;i++){
+      vec2 horizon=vec2(0.);
+      for(int j=0;j<3;j++){
+        float r=.083+.133*float(j*j);
+        vec2 delta=axis*r*stageBounds.zw;
+        vec2 dz=10.-12.*vec2(texture2D(stageDepth,uv-delta).r,texture2D(stageDepth,uv+delta).r)-p.z-.022;
+        vec2 dist2=dz*dz+r*r;
+        horizon=max(horizon,dz*inversesqrt(dist2)*(1.-smoothstep(.15,1.6,dist2)));
+      }
+      vec2 projected=vec2(dot(n.xy,axis),max(.001,n.z));
+      float a=atan(projected.x,projected.y);
+      vec2 limit=vec2(1.570796)-vec2(a,-a);
+      vec2 h=min(acos(horizon),limit);
+      float weight=length(projected);
+      sum+=weight*(arc(-h.x,a)+arc(h.y,a));
+      open+=weight*(arc(-limit.x,a)+arc(limit.y,a));
+      axis=mat2(.5,.866025,-.866025,.5)*axis;
     }
-    return 1.0 - min(0.76, blocked * (1.65 / 16.0));
+    float occlusion=clamp(1.-sum/max(open,.001),0.,1.);
+    #ifdef KEY_SURFACE
+      return 1.-.78*occlusion;
+    #else
+      return 1.-.39*occlusion;
+    #endif
   }
 `;
 
-export function createStudio(scene: T.Scene, renderer: T.WebGLRenderer) {
+export function createStudio(scene: T.Scene, fx: FluidFx) {
+  const { renderer } = fx;
+  // Cache linear scene radiance while the pose is stationary. Resolve MSAA
+  // before applying the same ACES transform as direct-to-screen rendering.
+  const hdr = renderer.extensions.has('EXT_color_buffer_float');
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  const supported = gl.getInternalformatParameter(
+    gl.RENDERBUFFER,
+    hdr ? gl.RGBA16F : gl.RGBA8,
+    gl.SAMPLES
+  ) as Int32Array;
+  const surface = new T.WebGLRenderTarget(1, 1, {
+    count: 2,
+    type: hdr ? T.HalfFloatType : T.UnsignedByteType,
+    samples: supported.find((count) => count <= 4) ?? 0
+  });
+  // Mirror the overhead camera across the resting white key plane.
+  const mirror = new T.PerspectiveCamera();
+  mirror.layers.set(1);
+  mirror.rotation.y = Math.PI;
+  const mirrorVP = new T.Matrix4();
+  const reflection = new T.WebGLRenderTarget(1, 1);
+  const reflectedHand = new T.MeshBasicMaterial({ color: 0xc79580, vertexColors: true });
+  const screen = new T.Scene(),
+    screenCamera = new T.Camera();
+  const resolve = new T.ShaderMaterial({
+    uniforms: { image: { value: surface.texture }, skin: { value: surface.textures[1] } },
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+    vertexShader: `varying vec2 coord;
+    void main(){coord=uv;gl_Position=vec4(position.xy,0.,1.);}`,
+    fragmentShader: `uniform sampler2D image;
+    uniform sampler2D skin;
+    varying vec2 coord;
+    void main(){
+      vec4 col=texture2D(image,coord);
+      vec2 mask=texture2D(skin,coord).rg;
+      // Short-range screen-space diffusion in linear light. A narrower
+      // blue profile and depth rejection preserve creases and silhouettes.
+      if(mask.y>.95){
+        vec2 pixel=1./vec2(textureSize(image,0));
+        float radius=max(1.,.055/pixel.x/52.);
+        vec3 total=col.rgb, weights=vec3(1.);
+        vec2 axis=vec2(1.,0.);
+        for(int i=0;i<8;i++){
+          float r=i<4?1.:2.;
+          vec2 uv=coord+axis*pixel*radius*r;
+          vec2 tap=texture2D(skin,uv).rg;
+          float accept=smoothstep(.85,1.,tap.y)*(1.-smoothstep(.002,.012,abs(mask.x-tap.x)));
+          vec3 w=accept*exp(-r*r*vec3(.55,1.15,1.8));
+          total+=texture2D(image,uv).rgb*w;
+          weights+=w;
+          axis=i==3?vec2(.707,.707):vec2(-axis.y,axis.x);
+        }
+        col.rgb=mix(col.rgb,total/weights,.36);
+      }
+      gl_FragColor=vec4(col.rgb/max(col.a,0.001),col.a);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`
+  });
+  const plane = new T.Mesh(new T.PlaneGeometry(2, 2), resolve);
+  plane.frustumCulled = false;
+  screen.add(plane);
+  let width = 1,
+    height = 1;
+  function present() {
+    renderer.setRenderTarget(null);
+    renderer.setViewport(0, 0, width, height);
+    renderer.render(screen, screenCamera);
+  }
   const center = (LEFT_EDGE + RIGHT_EDGE) / 2;
   const room = new RoomEnvironment();
   const pmrem = new T.PMREMGenerator(renderer);
@@ -110,9 +220,22 @@ export function createStudio(scene: T.Scene, renderer: T.WebGLRenderer) {
     material.customProgramCacheKey = () => cacheKey + ':stage-visibility';
     material.onBeforeCompile = function (shader, gl) {
       compile.call(this, shader, gl);
+      shader.uniforms.strikes = { value: fx.flareVecs };
+      shader.uniforms.strikeColors = { value: fx.flareColors };
       shader.uniforms.stageDepth = { value: depth };
       shader.uniforms.stageBounds = { value: bounds };
-      if (key) shader.uniforms.pads = { value: pads };
+      if (key) {
+        shader.uniforms.pads = { value: pads };
+        shader.uniforms.reflectionMap = { value: reflection.texture };
+        shader.uniforms.reflectionVP = { value: mirrorVP };
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+          vec3 grainPoint=cameraPosition-vViewPosition*mat3(viewMatrix);
+          roughnessFactor+=keyGrain(grainPoint.xy);
+        `
+        );
+      }
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', '#include <common>\n' + visibility)
         .replace(
@@ -122,12 +245,40 @@ export function createStudio(scene: T.Scene, renderer: T.WebGLRenderer) {
           vec3 stageNormal = normal * mat3(viewMatrix);
           float visibility = stageVisibility(stagePoint, stageNormal);
           #ifdef KEY_SURFACE
+            skinInfo=vec4(0.);
             float contact = padVisibility(stagePoint, stageNormal);
+            reflectedLight.directDiffuse*=contactShadow(stagePoint);
             // The rectangular fill has no shadow map. Attenuate its share
             // of direct lighting near the pad, and shade the rear key slot.
             float slot = smoothstep(5.6, 7.65, stagePoint.y);
             reflectedLight.directDiffuse *= mix(0.66, 1.0, contact) * (1.0 - slot * 0.27);
             visibility *= contact * (1.0 - slot * 0.52);
+          #endif
+          // Local bounce from the note spires, in white-key coordinates.
+          vec3 bounce=vec3(0.);
+          for(int i=0;i<${MAX_FLARES};i++){
+            vec4 strike=strikes[i];
+            if(strike.w<0.001)continue;
+            vec3 ray=vec3(${LEFT_EDGE.toFixed(1)}+strike.x*${(RIGHT_EDGE - LEFT_EDGE).toFixed(1)},6.3,4.2)-stagePoint;
+            float r2=dot(ray,ray);
+            float falloff=1./(1.+.12*r2+.7*ray.x*ray.x);
+            bounce+=strikeColors[i]*strike.y*falloff*max(0.,dot(stageNormal,normalize(ray)));
+          }
+          #ifdef KEY_SURFACE
+            vec4 projected=reflectionVP*vec4(stagePoint,1.);
+            vec2 uv=projected.xy/projected.w*.5+.5;
+            vec2 radius=vec2(1.,2.)*roughnessFactor*4./vec2(textureSize(reflectionMap,0));
+            vec4 mirrorColor=texture2D(reflectionMap,uv)*.32;
+            mirrorColor+=.17*(texture2D(reflectionMap,uv+radius)+texture2D(reflectionMap,uv-radius)
+                   +texture2D(reflectionMap,uv+vec2(radius.x,-radius.y))+texture2D(reflectionMap,uv-vec2(radius.x,-radius.y)));
+            float gloss=smoothstep(.8,.99,stageNormal.z)*(.026+.022*(1.-roughnessFactor));
+            reflectedLight.directDiffuse*=1.-mirrorColor.a*gloss;
+            reflectedLight.directSpecular+=mirrorColor.rgb*gloss*visibility*.48;
+            reflectedLight.directSpecular+=min(bounce,vec3(.4))*visibility*.35*contact;
+          #else
+            skinInfo=vec4(vViewPosition.z/60.,1.-vNail,0.,1.);
+            reflectedLight.directDiffuse+=min(bounce,vec3(.3))*visibility*diffuseColor.rgb*.22;
+            reflectedLight.directSpecular+=bounce*.055*vNail*visibility;
           #endif
           reflectedLight.indirectDiffuse *= visibility;
           reflectedLight.indirectSpecular *= mix(1.0, visibility, 0.72);
@@ -137,6 +288,14 @@ export function createStudio(scene: T.Scene, renderer: T.WebGLRenderer) {
   }
 
   return {
+    present,
+    resize(w: number, h: number) {
+      width = w;
+      height = h;
+      const dpr = renderer.getPixelRatio();
+      reflection.setSize(Math.ceil(w * dpr * 0.5), Math.ceil(h * dpr * 0.5));
+      surface.setSize(Math.floor(w * dpr), Math.floor(h * dpr));
+    },
     shadeKey: (material: T.MeshPhysicalMaterial) => shade(material, true),
     shadeSkin: (material: T.MeshPhysicalMaterial) => shade(material, false),
     render(camera: T.Camera, contacts?: ReturnType<ReturnType<typeof createRig>['pose']>) {
@@ -149,15 +308,33 @@ export function createStudio(scene: T.Scene, renderer: T.WebGLRenderer) {
         else pads[i].set(0, 0, 0, 0);
       }
       renderer.shadowMap.enabled = false;
+      mirror.position.copy(camera.position);
+      mirror.position.z *= -1;
+      mirror.projectionMatrix.copy(camera.projectionMatrix);
+      mirror.updateMatrixWorld();
+      mirrorVP.multiplyMatrices(mirror.projectionMatrix, mirror.matrixWorldInverse);
+      scene.overrideMaterial = reflectedHand;
+      renderer.setRenderTarget(reflection);
+      renderer.clear();
+      if (contacts) renderer.render(scene, mirror);
       scene.overrideMaterial = depthOnly;
       renderer.setRenderTarget(target);
+      renderer.clear();
       renderer.render(scene, depthCamera);
       renderer.setRenderTarget(null);
       scene.overrideMaterial = null;
       renderer.shadowMap.enabled = true;
+      renderer.setRenderTarget(surface);
+      renderer.clear();
       renderer.render(scene, camera);
+      present();
     },
     dispose() {
+      reflection.dispose();
+      reflectedHand.dispose();
+      surface.dispose();
+      plane.geometry.dispose();
+      resolve.dispose();
       target.dispose();
       depthOnly.dispose();
       shadow.dispose();
