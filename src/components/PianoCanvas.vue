@@ -951,6 +951,9 @@ const removeShadow = () => {
   ctx.shadowOffsetY = 0;
 };
 
+let advancedTo = -1;
+let advancedBy = 0;
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 const update = () => {
   if (!ctx || !canvasRef.value) return;
 
@@ -963,17 +966,33 @@ const update = () => {
   // Draw background effects first (behind everything)
   backgroundEffects.drawBackgroundEffects();
 
-  // Calculate bubbles based on current playback time
-  const bubbles = noteVisualization.calculateBubbles();
+  // Use song time for note animation. A pause holds the current trail, and
+  // seeking draws the new position without carrying any old pixels along.
+  const trail = reducedMotion.matches
+    ? 0
+    : Math.min(
+        172,
+        canvasHeight.value * PIANO_TOP_RATIO * 0.25,
+        112 * Math.sqrt(playbackSpeed.value)
+      );
+  const bubbles = noteVisualization.calculateBubbles(trail);
 
-  // Check for bubble collisions and trigger effects
+  // Only sweep the interval traversed by playback. Seeking must not
+  // trigger every note between the old and new playhead positions.
+  const sweep = isPlaying.value && playbackTime.value === advancedTo ? advancedBy : 0;
+  advancedTo = -1;
   const pianoYVal = canvasHeight.value * PIANO_TOP_RATIO;
   const wVal = Math.max(1, canvasWidth.value);
   bubbles.forEach((bubble) => {
+    // A released note can still have a visible tail above the keys.
+    if (bubble.y > pianoYVal) return;
     const x = bubble.x + bubble.width / 2;
     const bottomY = bubble.y + bubble.height;
-    const isHitting = noteVisualization.checkBubbleCollision(bubble, pianoYVal);
-    const isHeldAcrossLine = bubble.y < pianoYVal && bottomY > pianoYVal + 5;
+    const age = bottomY - pianoYVal;
+    const isHitting = isPlaying.value
+      ? age >= 0 && (sweep > 0 ? age < sweep : age === 0)
+      : Math.abs(age) <= 5;
+    const isHeldAcrossLine = bubble.y < pianoYVal && bottomY > pianoYVal;
 
     if (fluidFx) {
       if (isPlaying.value && isHitting) {
@@ -1003,13 +1022,13 @@ const update = () => {
   // Render falling note bars in Three.js GPU shader (subtle emission + ice-crystal glitter)
   // and step the Navier-Stokes fluid + swirling particle simulation.
   if (fluidFx) {
-    fluidFx.setNotes(bubbles, canvasWidth.value, pianoYVal);
+    fluidFx.setNotes(bubbles, canvasWidth.value, pianoYVal, trail, playbackTime.value / 1000);
     const now = performance.now();
     const dtSec = lastFluidTime ? (now - lastFluidTime) / 1000 : 1 / 60;
     lastFluidTime = now;
     fluidFx.render(dtSec);
   } else {
-    noteVisualization.drawBubbles(bubbles);
+    noteVisualization.drawBubbles(bubbles, trail);
   }
 
   // Update and draw particles
@@ -1035,6 +1054,8 @@ const update = () => {
     // Update playback time
     const previousTime = playbackTime.value;
     playbackTime.value += deltaMs;
+    advancedTo = playbackTime.value;
+    advancedBy = deltaMs;
 
     // Play notes that should trigger in this time range
     playNotesInTimeRange(previousTime, playbackTime.value);
@@ -1067,7 +1088,12 @@ const update = () => {
   const currentKeysSet = new Set(engine.getCurrentKeys());
 
   if (
-    !hands.value?.draw(playbackTime.value, canvasWidth.value, canvasHeight.value, currentKeysSet)
+    !hands.value?.draw(
+      playbackTime.value,
+      canvasWidth.value,
+      canvasHeight.value,
+      keyboardInteraction?.manualKeys() ?? new Set<number>()
+    )
   ) {
     keyboardRects.value.forEach((r) => {
       if (!r.isBlack) drawKey(r, currentKeysSet);
@@ -1119,12 +1145,27 @@ const handleVisibilityChange = () => {
   }
 };
 
+function bootStep(value: number, label: string) {
+  const screen = document.getElementById('boot');
+  if (!screen) return;
+  screen.style.setProperty('--progress', value + '%');
+  screen.querySelector('.meter')?.setAttribute('aria-valuenow', String(value));
+  screen.querySelector('span')!.textContent = label;
+  screen.querySelector('b')!.textContent = value + '%';
+  if (value === 100) {
+    screen.classList.add('done');
+    setTimeout(() => screen.remove(), 500);
+  }
+}
+
 onMounted(async () => {
   if (!canvasRef.value) return;
 
   ctx = canvasRef.value.getContext('2d');
   engine = new PianoEngine();
 
+  bootStep(28, 'Tuning piano');
+  const effects = fluidCanvasRef.value ? import('@/performance/fluidFx').catch(() => null) : null;
   await engine.initSounds();
 
   // Initialize sheet list (metadata only, no MIDI loading yet)
@@ -1162,13 +1203,17 @@ onMounted(async () => {
 
   onResize();
   loadSavedSelection();
+  bootStep(52, 'Reading score');
   await initSheet();
+  bootStep(78, 'Lighting stage');
   backgroundEffects.initFloatingParticles();
 
   // Initialize GPU Navier-Stokes fluid + swirling particle + bloom canvas
   if (fluidCanvasRef.value) {
     try {
-      const { createFluidFx } = await import('@/performance/fluidFx');
+      const module = await effects;
+      if (!module) throw new Error('Could not load effects');
+      const { createFluidFx } = module;
       fluidFx = createFluidFx(fluidCanvasRef.value);
       fluidFx.resize(canvasWidth.value, Math.round(pianoY.value));
       fluidReady.value = true;
@@ -1208,6 +1253,7 @@ onMounted(async () => {
   window.addEventListener('resize', resizeWatcher);
 
   update();
+  requestAnimationFrame(() => bootStep(100, 'Ready'));
 });
 
 const handleOutsideClick = (e: MouseEvent) => {

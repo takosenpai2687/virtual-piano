@@ -215,17 +215,33 @@ const BLOOM_FINAL_FRAG = /* glsl */ `
   }
 `;
 
-// Pavel's volumetric Sunrays mask + 16-tap radial god-ray shader
+const MAX_FLARES = 24;
+
+// Screen-space single scattering. Reuse the two low-resolution ray targets.
+// RGB is the incident light field. Alpha is the local density of the mist.
 const SUNRAYS_MASK_FRAG = /* glsl */ `
   precision highp float;
   varying vec2 vUv;
   uniform sampler2D uTexture;
+  uniform float uAspect;
+  uniform vec4 uFlares[${MAX_FLARES}];
+  uniform vec3 uFlareColors[${MAX_FLARES}];
 
   void main() {
-    vec4 c = texture2D(uTexture, vUv);
-    float br = max(c.r, max(c.g, c.b));
-    c.a = 1.0 - min(max(br * 20.0, 0.0), 0.8);
-    gl_FragColor = c;
+    vec3 dye = texture2D(uTexture, vUv).rgb;
+    float density = 0.12 + 0.88 * (1.0 - exp(-length(dye) * 3.0));
+    float h = vUv.y;
+    float cone = 0.018 + 0.092 * h;
+    vec3 incident = vec3(0.0);
+    for (int i = 0; i < ${MAX_FLARES}; i++) {
+      vec4 f = uFlares[i];
+      if (f.w <= 0.0) continue;
+      float offset = (vUv.x - f.x) * uAspect;
+      float x = (offset - 0.025 * h) / cone;
+      incident += uFlareColors[i] * (f.y * exp(-x*x));
+    }
+    incident *= exp(-2.45 * h) * (1.0 - smoothstep(0.65, 1.0, h));
+    gl_FragColor = vec4(incident, density);
   }
 `;
 
@@ -233,32 +249,25 @@ const SUNRAYS_FRAG = /* glsl */ `
   precision highp float;
   varying vec2 vUv;
   uniform sampler2D uTexture;
-  uniform float uWeight;
-
-  #define ITERATIONS 16
+  uniform float uAspect;
 
   void main() {
-    float Density = 0.3;
-    float Decay = 0.95;
-    float Exposure = 0.7;
-
-    vec2 coord = vUv;
-    vec2 dir = vUv - vec2(0.5, 0.35);
-    dir *= 1.0 / float(ITERATIONS) * Density;
-    float illuminationDecay = 1.0;
-
-    float color = texture2D(uTexture, vUv).a;
-    for (int i = 0; i < ITERATIONS; i++) {
-      coord -= dir;
-      float col = texture2D(uTexture, coord).a;
-      color += col * illuminationDecay * uWeight;
-      illuminationDecay *= Decay;
+    // Integrate through a shallow, tilted layer. Transmittance decreases
+    // inside dense curls, limiting the glow when many keys are struck.
+    vec2 stepUV = vec2(0.024 / uAspect, 0.14) / 16.0;
+    vec2 coord = vUv + 7.5 * stepUV;
+    vec3 scatter = vec3(0.0);
+    float transmission = 1.0;
+    for (int i = 0; i < 16; i++) {
+      vec4 medium = texture2D(uTexture, coord);
+      float loss = 1.0 - exp(-medium.a * 0.115);
+      scatter += medium.rgb * (transmission * loss);
+      transmission *= 1.0 - loss;
+      coord -= stepUV;
     }
-    gl_FragColor = vec4(color * Exposure, 0.0, 0.0, 1.0);
+    gl_FragColor = vec4(scatter, transmission);
   }
 `;
-
-const MAX_FLARES = 24;
 
 // Final composite: Pavel's 3D-shaded fluid + mip-pyramid bloom + volumetric sunrays
 // + Saber 3-filament electric-arc keyboard seam + key-hit vertical light spires.
@@ -327,13 +336,13 @@ const DISPLAY_FRAG = /* glsl */ `
     c = c * diffuse + vec3(1.0, 0.92, 0.98) * spec;
 
     // 2. Volumetric SUNRAYS + Multi-Level Mip-Pyramid BLOOM
-    float sunrays = texture2D(uSunrays, vUv).r;
-    c *= mix(0.72, 1.0, sunrays);
+    vec4 mist = texture2D(uSunrays, vUv);
+    c *= mix(0.82, 1.0, mist.a);
 
     vec3 bloom = texture2D(uBloom, vUv).rgb;
     bloom = linearToGamma(bloom);
     // Rich, deep, long-accumulating oil-painting tone curve (stays velvety even after 1,000+ notes)
-    vec3 rawFluid = c * 1.18 + bloom * 0.52;
+    vec3 rawFluid = c * 1.12 + bloom * 0.44 + 0.50 * mist.rgb;
     vec3 fluidColor = rawFluid / (1.0 + rawFluid * 0.68);
 
     // 3. Horizontal 1D spectrum wave energy along the keyboard edge
@@ -382,9 +391,9 @@ const DISPLAY_FRAG = /* glsl */ `
       vec3 fc = mix(vec3(1.0, 0.28, 0.78), uFlareColors[i], 0.35);
       float inten = fl.y;
 
-      float spireWidth = mix(0.00022, 0.00004, clamp(dyF * 4.5, 0.0, 1.0)) * fl.z;
+      float spireWidth = mix(0.00022, 0.00004, clamp(dyF * 1.65, 0.0, 1.0)) * fl.z;
       float spireX = exp(-(dxF * dxF) / max(1e-6, spireWidth));
-      float spireY = exp(-dyF * (7.2 / max(0.55, inten)));
+      float spireY = exp(-dyF * (2.65 / max(0.55, inten))) * (1.0 - smoothstep(0.82, 1.0, dyF));
       float spire = spireX * spireY * inten;
 
       float r2 = dxF * dxF * 1.9 + dyF * dyF * 8.5;
@@ -395,7 +404,8 @@ const DISPLAY_FRAG = /* glsl */ `
               + vec3(1.0, 0.93, 0.98) * (spire * 0.55 + hotSpot * 1.15);
     }
 
-    vec3 electricAndFlares = (electric + flares) / (1.0 + (electric + flares) * 0.55);
+    vec3 highlights = electric * 0.82 + flares;
+    vec3 electricAndFlares = highlights / (1.0 + highlights * 0.65);
     vec3 outCol = fluidColor + electricAndFlares;
     float peak = max(outCol.r, max(outCol.g, outCol.b));
     // Higher body opacity so viscous fluid reads like thick liquid silk rather than faint mist
@@ -470,6 +480,8 @@ const NOTE_FRAG = /* glsl */ `
   varying vec3 vMeta;
   varying vec2 vPadPx;
   uniform float uTime;
+  uniform vec2 uViewport;
+  uniform float uDpr;
 
   float hash21(vec2 p) {
     p = fract(p * vec2(234.34, 435.345));
@@ -493,11 +505,10 @@ const NOTE_FRAG = /* glsl */ `
     vec2 offset = (vec2(r1, r2) - 0.5) * 0.52;
     vec2 d = f - offset;
 
-    float speed = (2.1 + r2 * 3.4) * speedScale;
+    float speed = (0.85 + r2 * 1.35) * speedScale;
     float phase = r3 * 6.2831853;
     float wave = sin(uTime * speed + phase);
-    float twinkle = pow(max(0.0, wave), 7.0);
-    if (twinkle < 0.01) return 0.0;
+    float twinkle = 0.12 + 0.88 * smoothstep(-0.15, 1.0, wave);
 
     float diamond = exp(-(abs(d.x) + abs(d.y)) * 9.5);
     float star = exp(-abs(d.x) * 28.0) * exp(-abs(d.y) * 6.5)
@@ -506,7 +517,9 @@ const NOTE_FRAG = /* glsl */ `
   }
 
   void main() {
-    vec2 pPx = vLocalUv * vPadPx;
+    // Only the top of the quad grows. Keep the strike edge at its MIDI time.
+    vec2 pPx = vLocalUv * vPadPx + vec2(0.0, vMeta.z * 0.5);
+    vec2 screen = vec2(gl_FragCoord.x, uViewport.y * uDpr - gl_FragCoord.y) / uDpr;
     vec2 halfBar = vMeta.xy * 0.5;
     float radius = min(min(halfBar.x, halfBar.y), 8.0);
     float dist = sdRoundedBox(pPx, halfBar, radius);
@@ -514,8 +527,8 @@ const NOTE_FRAG = /* glsl */ `
     float outerGlow = exp(-max(0.0, dist) * 0.17) * 0.28;
     float inside = 1.0 - smoothstep(-0.7, 0.7, dist);
 
-    float vy = clamp((pPx.y + halfBar.y) / max(1.0, vMeta.y), 0.0, 1.0);
-    vec3 topCol = clamp(vColor + vec3(0.30), 0.0, 1.0);
+    float vy = 1.0 - screen.y / uViewport.y;
+    vec3 topCol = clamp(vColor + vec3(0.16), 0.0, 1.0);
     vec3 botCol = clamp(vColor - vec3(0.10), 0.0, 1.0);
     vec3 baseCol = vy > 0.5
       ? mix(vColor, topCol, (vy - 0.5) * 2.0)
@@ -525,9 +538,9 @@ const NOTE_FRAG = /* glsl */ `
     float leftSheen = smoothstep(-halfBar.x, -halfBar.x * 0.15, pPx.x);
     leftSheen = (1.0 - leftSheen) * 0.12 * inside;
 
-    vec2 crystalCoord = pPx + vec2(0.0, halfBar.y);
-    float g1 = crystalLayer(crystalCoord, 7.5, vMeta.z, 1.0);
-    float g2 = crystalLayer(crystalCoord + vec2(3.7, 5.1), 12.5, vMeta.z + 41.3, 0.78);
+    // A fixed crystal field revealed through moving note masks.
+    float g1 = crystalLayer(screen, 8.5, 2.7, 1.0);
+    float g2 = crystalLayer(screen + vec2(3.7, 5.1), 14.5, 41.3, 0.78);
     float glitter = clamp(g1 + g2 * 0.85, 0.0, 1.6);
 
     vec3 glitterCol = mix(vec3(0.94, 0.98, 1.0), vec3(1.0), 0.7) * glitter * 0.95;
@@ -536,6 +549,19 @@ const NOTE_FRAG = /* glsl */ `
 
     vec3 finalCol = mix(glow, body, inside);
     float alpha = clamp(max(inside * 0.96, outerGlow), 0.0, 1.0);
+    // A soft wake and a brighter center streak fade into the rounded cap.
+    if (vMeta.z > 0.0 && pPx.y > halfBar.y - radius && inside < 1.0) {
+      float t = clamp((pPx.y - halfBar.y + radius) / (vMeta.z + radius), 0.0, 1.0);
+      float x = pPx.x / max(halfBar.x, 1.0);
+      float pulse = sin(t * 9.0 + screen.x * 0.035 + uTime * 4.0);
+      float wake = exp(-x*x*(0.82 + 0.9*t));
+      float streak = exp(-x*x*5.0);
+      float fade = 1.0 - smoothstep(0.0, 1.0, t);
+      float trail = (0.48 * wake + 0.20 * streak) * fade * (0.93 + 0.07*pulse)
+                  * smoothstep(0.0, 0.08, t) * (1.0 - inside);
+      finalCol = mix(finalCol, vColor, trail / max(0.001, alpha + trail));
+      alpha = min(1.0, alpha + trail);
+    }
     if (alpha < 0.004) discard;
     gl_FragColor = vec4(finalCol, alpha);
   }
@@ -772,12 +798,16 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
     uIntensity: { value: 0.62 }
   });
 
+  const rayAspect = { value: 16 / 9 };
   const sunraysMaskMat = makeMat(SUNRAYS_MASK_FRAG, {
-    uTexture: { value: null }
+    uTexture: { value: null },
+    uAspect: rayAspect,
+    uFlares: { value: flareVecs },
+    uFlareColors: { value: flareColors }
   });
   const sunraysMat = makeMat(SUNRAYS_FRAG, {
     uTexture: { value: null },
-    uWeight: { value: 0.95 }
+    uAspect: rayAspect
   });
 
   const displayMat = makeMat(DISPLAY_FRAG, {
@@ -786,7 +816,7 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
     uSunrays: { value: null },
     uWaveTex: { value: waveTex },
     uDyeTexel: { value: new T.Vector2(1 / dyeW, 1 / dyeH) },
-    uAspect: { value: 16 / 9 },
+    uAspect: rayAspect,
     uTime: { value: 0 },
     uFlares: { value: flareVecs },
     uFlareColors: { value: flareColors }
@@ -859,6 +889,7 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
     fragmentShader: NOTE_FRAG,
     uniforms: {
       uTime: { value: 0 },
+      uDpr: { value: 1 },
       uViewport: { value: new T.Vector2(1920, 820) }
     },
     transparent: true,
@@ -1134,14 +1165,16 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
       width = w;
       height = h;
       aspect = w / Math.max(1, h);
-      displayMat.uniforms.uAspect.value = aspect;
+      rayAspect.value = aspect;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       renderer.setPixelRatio(dpr);
       renderer.setSize(w, h, false);
       pMat.uniforms.uPixelRatio.value = dpr;
+      noteMat.uniforms.uDpr.value = dpr;
       noteMat.uniforms.uViewport.value.set(w, h);
     },
-    setNotes(bubbles: Bubble[], w: number, pianoY: number) {
+    setNotes(bubbles: Bubble[], w: number, pianoY: number, trail: number, songSeconds: number) {
+      noteMat.uniforms.uTime.value = songSeconds;
       if (w <= 0 || pianoY <= 0) {
         noteGeom.instanceCount = 0;
         return;
@@ -1151,15 +1184,16 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
       for (let i = 0; i < count; i++) {
         const b = bubbles[i];
         const topPx = b.y;
-        const botPx = Math.min(b.y + b.height, pianoY);
-        const hPx = botPx - topPx;
+        // Clip at the viewport, keeping the cap round as it crosses the
+        // strike line. A released key can show only the trailing gradient.
+        const hPx = Math.min(b.height, Math.max(16, pianoY + 16 - topPx));
         if (hPx <= 0.5) continue;
 
         const wPx = b.width;
         const padW = wPx + NOTE_GLOW_PAD_PX * 2;
-        const padH = hPx + NOTE_GLOW_PAD_PX * 2;
+        const padH = hPx + NOTE_GLOW_PAD_PX * 2 + trail;
         const cx = (b.x + wPx * 0.5) / w;
-        const cy = 1 - (topPx + hPx * 0.5) / pianoY;
+        const cy = 1 - (topPx + (hPx - trail) * 0.5) / pianoY;
 
         const r4 = out * 4;
         nRect[r4] = cx;
@@ -1175,7 +1209,7 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
 
         nMeta[c3] = wPx;
         nMeta[c3 + 1] = hPx;
-        nMeta[c3 + 2] = (b.keyboardRectIndex + 1) * 1.37 + Math.round(b.height) * 0.017;
+        nMeta[c3 + 2] = trail;
         out++;
       }
       noteGeom.instanceCount = out;
@@ -1184,9 +1218,9 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
       nMetaAttr.needsUpdate = true;
     },
     triggerKey(nx: number, colorHex: string, intensity = 1) {
-      // Compact, slow syrupy stroke per key (accumulates into a full-canvas abstract scroll)
+      // Stronger upward impulse only on attack. Keep sustained dye flow gentle.
       const swirlDir = Math.sin(nx * 23.1 + elapsed * 1.4) * 26 + (Math.random() - 0.5) * 18;
-      const jetUp = (46 + Math.random() * 34) * (0.8 + 0.3 * intensity);
+      const jetUp = (46 + Math.random() * 34) * (0.8 + 0.3 * intensity) * 1.2;
       pavelSplat(nx, 0.014, swirlDir, jetUp, intensity * 0.9, 0.00038);
 
       addImpactFlare(nx, colorHex, 1.05 * intensity, 1.0);
@@ -1273,7 +1307,6 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
       blit(displayMat, null);
       renderer.render(particleScene, particleCam);
       if (noteGeom.instanceCount > 0) {
-        noteMat.uniforms.uTime.value = elapsed;
         renderer.render(noteScene, noteCam);
       }
     },

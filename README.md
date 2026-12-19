@@ -15,7 +15,7 @@ Play a full **88-key 3D concert piano** in your browser or load any MIDI file to
 ## Features
 
 - **Full 88-Key 3D Piano (A0–C8)**: Rendered with an overhead off-axis `PerspectiveCamera` so white keys stay pixel-aligned with falling notes while outer black keys naturally reveal their 3D side faces; matte-satin ebony & ivory PBR finish with individual key travel.
-- **Procedural Two-Hand PBR Pianist**: 15.6k-vertex rigged hands with subsurface-warmed skin, micro-pore roughness/bump maps, baked crease AO, subtle fingernails, and real-time mesh-level key-contact solving.
+- **Procedural Two-Hand PBR Pianist**: Each [Blender hand](docs/hand-asset.md) uses 28 bones and 14 pose-driven shapes. Tendons rise, knuckles flex and fine skin folds stretch with the performance. The key-contact solver tracks the deformed mesh.
 - **Real-Time WebGL2 Visual FX**:
   - **Viscous Navier-Stokes Fluid Canvas**: `1024×512` dye grid with curl vorticity confinement, 20-step Jacobi pressure projection, pseudo-3D normal shading, 4-level mip-pyramid HDR bloom, and volumetric sunrays — accumulating slow, localized strokes into an abstract scroll across a piece.
   - **Electric-Arc Edge & Stardust Flares**: 3-filament fractal lightning waveform driven by a 1D horizontal spectrum wave, vertical key-hit light spires, and 3,200 curl-flow stardust micro-particles.
@@ -118,7 +118,7 @@ Code is licensed under [Apache 2.0](LICENSE). See [docs/hand-asset.md](docs/hand
 ## 核心特性
 
 - **完整 88 键 3D 钢琴（A0–C8）**：采用架设于中央 C 正上方的离轴透视相机（`PerspectiveCamera`），白键平面与 2D 瀑布流保持 100% 像素对齐，左右两端黑键自然呈现真实 3D 内侧立面；哑光缎面乌木与象牙 PBR 材质，独立键程下沉。
-- **程序化 PBR 3D 双手**：15,655 顶点蒙皮手部模型，具备次表面散射暖阴影、512×512 皮肤微孔纹理、烘焙指缝 AO、分区域半月牙 PBR 指甲，以及实时变形网格级触键防穿模求解。
+- **程序化 PBR 3D 双手**：每只 [Blender 手模](docs/hand-asset.md) 有 28 根骨骼和 14 个形态键。掌弓、手背肌腱和指关节随演奏动作起伏，皮肤有细纹、浅静脉和微孔，触键检测使用变形后的网格。
 - **实时 WebGL2 视觉特效**：
   - **高粘稠 Navier-Stokes 流体画卷**：`1024×512` 液态染料网格 + 涡度约束 + 20 步 Jacobi 压力投影 + 伪 3D 法线光照 + 4 级 Mip 金字塔泛光 + 体积光，由每次触键驱动暮夜靛蓝、紫罗兰、玫瑰洋红与香槟金慢速交织，整曲绘成一幅抽象油画长卷（切歌/停止自动清屏）。
   - **交界高压电弧与星尘光针**：3 层分形高压电弧随 1D 横向频谱行波震荡，搭配击键垂直光针与 3,200 颗卷曲流场超细星尘。

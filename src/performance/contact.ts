@@ -5,7 +5,11 @@ type Keyboard = ReturnType<typeof createKeyboard>;
 
 // Mirror GPU skinning with cached bind-space data. Testing triangles rather
 // than just joint centres catches an edge of a nail above a neighbouring key.
-export function contactProbe(mesh: T.SkinnedMesh, names: string[]) {
+export function contactProbe(
+  mesh: T.SkinnedMesh,
+  names: string[],
+  world = new Float32Array(mesh.geometry.attributes.position.count * 3)
+) {
   const g = mesh.geometry,
     s = mesh.skeleton;
   const { position, skinWeight, skinIndex } = g.attributes;
@@ -28,8 +32,39 @@ export function contactProbe(mesh: T.SkinnedMesh, names: string[]) {
       weights[i * 4 + j] = skinWeight.getComponent(i, j);
     }
   }
-  const world = new Float32Array(bind.length),
-    idx = g.index!.array;
+  // glTF stores relative corrections before skinning. Compact the sparse
+  // offsets once, then reuse the posed surface across all IK iterations.
+  const linear = new T.Matrix3().setFromMatrix4(mesh.bindMatrix);
+  const deltas = (g.morphAttributes.position ?? []).map((attr) => {
+    const data: number[] = [];
+    for (let i = 0; i < count; i++) {
+      pos.fromBufferAttribute(attr, i);
+      if (!pos.lengthSq()) continue;
+      pos.applyMatrix3(linear);
+      data.push(3 * i, pos.x, pos.y, pos.z);
+    }
+    return new Float32Array(data);
+  });
+  const previous = new Float64Array(deltas.length).fill(NaN);
+  const deformed = bind.slice();
+  function morph() {
+    const values = mesh.morphTargetInfluences;
+    if (!values || !values.some((w, i) => previous[i] !== w)) return;
+    previous.set(values);
+    deformed.set(bind);
+    for (let i = 0; i < deltas.length; i++) {
+      const w = values[i],
+        data = deltas[i];
+      if (!w) continue;
+      for (let j = 0; j < data.length; j += 4) {
+        const k = data[j];
+        deformed[k] += data[j + 1] * w;
+        deformed[k + 1] += data[j + 2] * w;
+        deformed[k + 2] += data[j + 3] * w;
+      }
+    }
+  }
+  const idx = g.index!.array;
   const margins = new Float64Array(5),
     padX = new Float64Array(5),
     padY = new Float64Array(5),
@@ -37,6 +72,7 @@ export function contactProbe(mesh: T.SkinnedMesh, names: string[]) {
   function scan(keyboard: Keyboard, full: boolean) {
     mesh.parent!.updateWorldMatrix(true, true);
     s.update();
+    morph();
     const m = s.boneMatrices!;
     margins.fill(Infinity);
     padZ.fill(Infinity);
@@ -47,9 +83,9 @@ export function contactProbe(mesh: T.SkinnedMesh, names: string[]) {
       min = Infinity;
     for (let i = 0; i < count; i += full ? 1 : 4) {
       const k = i * 3,
-        x = bind[k],
-        y = bind[k + 1],
-        z = bind[k + 2];
+        x = deformed[k],
+        y = deformed[k + 1],
+        z = deformed[k + 2];
       let u = 0,
         v = 0,
         h = 0;

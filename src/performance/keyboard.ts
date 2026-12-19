@@ -1,4 +1,5 @@
 import * as T from 'three';
+import type { sampleHands } from './plan';
 import { keyCenter } from './plan.ts';
 import type { MidiNote } from '../types/piano';
 
@@ -42,15 +43,15 @@ function body(black: boolean, left: boolean, right: boolean) {
   return geometry;
 }
 
-export function createKeyboard(scene: T.Scene) {
+export function createKeyboard(scene: T.Scene, shade?: (material: T.MeshPhysicalMaterial) => void) {
   const blackAt = new Map<number, number>(),
     whiteAt: number[] = [];
   const centers = Array.from({ length: KEY_COUNT }, (_, i) => keyCenter(i + MIN_KEY));
   centers.forEach((x, i) => (Number.isInteger(x) ? blackAt.set(x, i) : whiteAt.push(i)));
   const geometries = new Map<string, T.BufferGeometry>();
 
-  const ivory = new T.Color('#f1f0ec'),
-    ebony = new T.Color('#101218'),
+  const ivory = new T.Color('#e4e1da'),
+    ebony = new T.Color('#171a22'),
     accent = new T.Color('#ed2462');
 
   const bedWidth = RIGHT_EDGE - LEFT_EDGE; // 52 white keys
@@ -79,12 +80,13 @@ export function createKeyboard(scene: T.Scene) {
     // beveled edges catch crisp rim highlights, no full-face mirror glare) & satin ivory.
     const material = new T.MeshPhysicalMaterial({
       color: black ? ebony : ivory,
-      roughness: black ? 0.64 : 0.38,
+      roughness: black ? 0.39 : 0.54,
       metalness: 0,
-      clearcoat: black ? 0.05 : 0.16,
-      clearcoatRoughness: black ? 0.42 : 0.3,
-      envMapIntensity: black ? 0.2 : 0.36
+      clearcoat: black ? 0.09 : 0.025,
+      clearcoatRoughness: black ? 0.32 : 0.48,
+      specularIntensity: black ? 0.82 : 0.5
     });
+    shade?.(material);
     const mesh = new T.Mesh(geometries.get(id), material);
     mesh.position.set(x, 0, black ? blackHeight : 0);
     mesh.receiveShadow = true;
@@ -93,6 +95,12 @@ export function createKeyboard(scene: T.Scene) {
     return { mesh, black, events: [] as MidiNote[] };
   });
   const heights = new Float64Array(KEY_COUNT);
+  const glow = new Float32Array(KEY_COUNT);
+  function paint(i: number, amount: number) {
+    const { mesh, black } = keys[i];
+    mesh.material.color.copy(black ? ebony : ivory).lerp(accent, amount * 0.92);
+    mesh.material.emissive.copy(accent).multiplyScalar(amount * 0.16);
+  }
   return {
     prepare(notes: MidiNote[]) {
       for (const key of keys) key.events.length = 0;
@@ -117,16 +125,44 @@ export function createKeyboard(scene: T.Scene) {
             smooth((age + 36) / 36) * (1 - smooth((age - Math.max(0, end)) / 65))
           );
         }
-        if (
-          !amount &&
-          pressed.has(i + MIN_KEY) &&
-          (!l || t - events[l - 1].TimeMs > events[l - 1].DurationMs * 1.67 + 100)
-        )
-          amount = 1;
+        if (pressed.has(i + MIN_KEY)) amount = 1;
         heights[i] = mesh.position.z = (black ? blackHeight : 0) - amount * (black ? 0.16 : 0.2);
-        mesh.material.color.copy(black ? ebony : ivory).lerp(accent, amount * 0.92);
-        mesh.material.emissive.copy(accent).multiplyScalar(amount * 0.36);
+        paint(i, amount);
       });
+    },
+    // Only change pigment after solving. Moving the key again would invalidate
+    // the collision surface used by the planner and the current pose.
+    highlight(
+      poses: ReturnType<typeof sampleHands>,
+      contacts: { padX: Float64Array; padY: Float64Array; padZ: Float64Array }[],
+      manual: Set<number>
+    ) {
+      glow.fill(0);
+      poses.forEach((pose, side) => {
+        const { padX, padY, padZ } = contacts[side];
+        pose.contacts.forEach((key, f) => {
+          if (key === null || !pose.fingers[f]) return;
+          const i = key - MIN_KEY;
+          if (!keys[i]) return;
+          const x = padX[f],
+            y = padY[f],
+            gap = padZ[f] - heights[i];
+          const black = keys[i].black;
+          if (!(y >= (black ? front : 0.065) && y <= length && gap >= -0.01 && gap < 0.14)) return;
+          const dx = Math.abs(x - centers[i]);
+          if (!(dx < (black ? half - 0.027 : 0.466))) return;
+          if (
+            !black &&
+            y >= front - 0.075 &&
+            blackAt.has(Math.round(x)) &&
+            Math.abs(x - Math.round(x)) < half + 0.03
+          )
+            return;
+          const pressure = smooth(pose.fingers[f] / 0.85) * (1 - smooth((gap - 0.06) / 0.08));
+          glow[i] = Math.max(glow[i], pressure);
+        });
+      });
+      keys.forEach((_, i) => paint(i, manual.has(i + MIN_KEY) ? 1 : glow[i]));
     },
     top(key: number) {
       return heights[key - MIN_KEY];

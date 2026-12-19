@@ -24,14 +24,14 @@ export function useNoteVisualization(
     return width;
   });
 
-  const calculateBubbles = (): Bubble[] => {
+  const calculateBubbles = (trail: number): Bubble[] => {
     const pianoY = canvasHeight.value * PIANO_TOP_RATIO;
     const bubbles: Bubble[] = [];
     const bubbleWidth = cachedBubbleWidth.value;
     const currentTime = playbackTime.value;
 
     // Calculate visible time window for early exit optimization
-    const minVisibleTime = currentTime - canvasHeight.value;
+    const minVisibleTime = currentTime - trail;
     const maxVisibleTime = currentTime + pianoY;
 
     for (const note of midiNotes.value) {
@@ -59,9 +59,6 @@ export function useNoteVisualization(
       // Skip bubbles that haven't appeared yet (still above screen)
       if (bottomY < 0) continue;
 
-      // Skip bubbles that have already passed the piano line
-      if (y > pianoY) continue;
-
       // Cache color to avoid redundant calculation
       const color = COLOR_WHEEL[midiKey % COLOR_WHEEL.length];
 
@@ -79,11 +76,6 @@ export function useNoteVisualization(
     }
 
     return bubbles;
-  };
-
-  const checkBubbleCollision = (bubble: Bubble, pianoY: number): boolean => {
-    const bottomY = bubble.y + bubble.height;
-    return bottomY >= pianoY - 5 && bottomY <= pianoY + 5;
   };
 
   const lightenColor = (color: string, percent: number): string => {
@@ -134,10 +126,10 @@ export function useNoteVisualization(
     ctx.shadowOffsetY = 0;
   };
 
-  const drawBubbles = (bubbles: Bubble[]) => {
+  const drawBubbles = (bubbles: Bubble[], trail: number) => {
     if (!ctx.value) return;
     const pianoY = canvasHeight.value * PIANO_TOP_RATIO;
-    const nowSec = performance.now() * 0.001;
+    const nowSec = playbackTime.value / 1000;
 
     ctx.value.save();
     ctx.value.beginPath();
@@ -156,10 +148,27 @@ export function useNoteVisualization(
 
       const radius = Math.min(b.width / 2, b.height / 2);
 
-      // Restore the original luminous pastel color gradient per note
-      const gradient = c.createLinearGradient(b.x, b.y, b.x, b.y + b.height);
+      if (trail > 0) {
+        const fade = c.createLinearGradient(0, b.y - trail, 0, b.y + radius);
+        fade.addColorStop(0, b.color + '00');
+        fade.addColorStop(0.25, b.color + '18');
+        fade.addColorStop(0.55, b.color + '61');
+        fade.addColorStop(1, b.color + 'ae');
+        c.globalAlpha = 0.93 + 0.07 * Math.sin(nowSec * 4 + b.x * 0.035);
+        c.fillStyle = fade;
+        c.save();
+        c.filter = 'blur(2px)';
+        c.fillRect(b.x, b.y - trail, b.width, trail + radius);
+        c.restore();
+        c.globalAlpha = 1;
+      }
+      if (b.y > pianoY) {
+        c.restore();
+        return;
+      }
+      const gradient = c.createLinearGradient(0, 0, 0, pianoY);
       const mainColor = b.color;
-      const lighterColor = lightenColor(mainColor, 30);
+      const lighterColor = lightenColor(mainColor, 16);
       const darkerColor = darkenColor(mainColor, 10);
 
       gradient.addColorStop(0, lighterColor);
@@ -195,22 +204,14 @@ export function useNoteVisualization(
       c.fillRect(b.x, b.y, b.width, b.height);
 
       // Internal shimmering ice-crystal glitter facets (时隐时现)
-      const crystalCount = Math.min(18, Math.max(2, Math.floor(b.height / 24)));
-      const seedBase = b.keyboardRectIndex * 97.3 + Math.round(b.height) * 1.13;
-      for (let i = 0; i < crystalCount; i++) {
-        const s = seedBase + i * 19.7;
-        const fx = hash(s + 1.1);
-        const fy = hash(s + 2.3);
-        const speed = 1.9 + hash(s + 3.7) * 2.8;
+      const firstRow = Math.floor(Math.max(0, b.y - 6) / 14);
+      const lastRow = Math.floor(Math.min(pianoY, b.y + b.height + 6) / 14);
+      for (let i = firstRow; i <= lastRow; i++) {
+        const s = b.keyboardRectIndex * 97.3 + i * 19.7;
+        const cx = b.x + b.width * (0.18 + 0.64 * hash(s + 1.1));
+        const cy = (i + hash(s + 2.3)) * 14;
         const phase = hash(s + 5.1) * Math.PI * 2;
-        const wave = Math.sin(nowSec * speed + phase);
-        if (wave <= 0.15) continue;
-        // Sharp crystalline twinkle curve: mostly subtle, briefly sparkling bright
-        const twinkle = Math.pow((wave - 0.15) / 0.85, 3.2);
-        const cx = b.x + b.width * (0.18 + 0.64 * fx);
-        const cy = b.y + b.height * (0.06 + 0.88 * fy);
-        if (cy < -6 || cy > pianoY + 6) continue;
-
+        const twinkle = 0.5 + 0.5 * Math.sin(nowSec * (0.85 + hash(s + 3.7) * 1.35) + phase);
         const r = (1.1 + hash(s + 7.9) * 1.5) * (0.65 + 0.55 * twinkle);
         // Frosted micro-facet core
         c.fillStyle = `rgba(255, 255, 255, ${(0.28 + 0.67 * twinkle).toFixed(3)})`;
@@ -241,7 +242,6 @@ export function useNoteVisualization(
   return {
     cachedBubbleWidth,
     calculateBubbles,
-    checkBubbleCollision,
     drawBubbles
   };
 }

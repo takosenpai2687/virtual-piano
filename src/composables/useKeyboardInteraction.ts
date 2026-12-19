@@ -14,6 +14,13 @@ export function useKeyboardInteraction(
 ) {
   const isMouseDown = ref(false);
   const mousePressedKey = ref<number | null>(null);
+  // Audio can outlive a physical press, or share its pitch with the MIDI track.
+  const held = new Map<string, number>();
+  function manualKeys() {
+    const keys = new Set(held.values());
+    if (mousePressedKey.value !== null) keys.add(mousePressedKey.value);
+    return keys;
+  }
   const manualReleaseTimeouts: Map<number, ReturnType<typeof setTimeout>> = new Map();
 
   const onMouseDown = (e: MouseEvent | TouchEvent) => {
@@ -170,6 +177,7 @@ export function useKeyboardInteraction(
     const midiKey = engine.resolveKeyByKeyboard(e.key, e.shiftKey);
     if (!midiKey) return;
 
+    held.set(e.code || e.key, midiKey);
     if (!engine.getCurrentKeys().includes(midiKey)) {
       engine.addCurrentKey(midiKey);
       engine.playSound(midiKey, 127);
@@ -180,7 +188,8 @@ export function useKeyboardInteraction(
   const onKeyUp = (e: KeyboardEvent) => {
     if (e.code === 'Space') return;
 
-    const midiKeyReleased = engine.resolveKeyByKeyboard(e.key, e.shiftKey);
+    const midiKeyReleased = held.get(e.code || e.key);
+    held.delete(e.code || e.key);
     if (!midiKeyReleased) return;
 
     // Remove visual immediately for instant feedback
@@ -205,9 +214,11 @@ export function useKeyboardInteraction(
   const cleanup = () => {
     manualReleaseTimeouts.forEach((timeout) => clearTimeout(timeout));
     manualReleaseTimeouts.clear();
+    held.clear();
   };
 
   return {
+    manualKeys,
     isMouseDown,
     mousePressedKey,
     onMouseDown,

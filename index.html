@@ -17,8 +17,9 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link rel="stylesheet" href="/src/boot.css" />
     <title>Tako Piano - Interactive Piano Player</title>
-    <script defer src="https://kit.fontawesome.com/9d82234fc7.js" crossorigin="anonymous"></script>
+    <script async src="https://kit.fontawesome.com/9d82234fc7.js" crossorigin="anonymous"></script>
 
     <!-- Google tag (gtag.js) -->
     <script async src="https://www.googletagmanager.com/gtag/js?id=G-CW8QLSR99J"></script>
@@ -33,6 +34,41 @@
     </script>
   </head>
   <body>
+    <div id="boot">
+      <section>
+        <svg viewBox="0 0 116 92" aria-hidden="true" fill="currentColor">
+          <!-- The five tentacles double as piano keys. -->
+          <path d="M20 52a38 38 0 0 1 76 0v8H20z" />
+          <g class="keys">
+            <rect x="20" y="52" width="12" height="30" rx="6" style="--beat: 4" />
+            <rect x="36" y="52" width="12" height="30" rx="6" style="--beat: 3" />
+            <rect x="52" y="52" width="12" height="30" rx="6" style="--beat: 2" />
+            <rect x="68" y="52" width="12" height="30" rx="6" style="--beat: 1" />
+            <rect x="84" y="52" width="12" height="30" rx="6" style="--beat: 0" />
+          </g>
+          <g fill="#10111d">
+            <rect x="40" y="37" width="6" height="10" rx="3" />
+            <rect x="70" y="37" width="6" height="10" rx="3" />
+            <circle cx="58" cy="48" r="3.5" />
+          </g>
+          <path
+            class="note"
+            fill="#b9a6ff"
+            d="M99 21V5l15-3v6l-11 2v14c0 7-13 9-13 2 0-4 5-6 9-5"
+          />
+          <path fill="#ffdb94" d="M13 15Q14 24 22 25Q14 26 13 35Q12 26 4 25Q12 24 13 15" />
+        </svg>
+        <strong>Tako Piano</strong>
+        <div class="meter" role="progressbar" aria-label="Loading piano" aria-valuenow="8">
+          <i></i>
+        </div>
+        <footer><span>Warming up</span><b>8%</b></footer>
+      </section>
+    </div>
+    <script>
+      // Recover from stalled module downloads without trapping the controls.
+      setTimeout(() => document.getElementById('boot')?.remove(), 15000);
+    </script>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

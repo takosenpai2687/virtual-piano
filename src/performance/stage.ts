@@ -2,7 +2,7 @@ import { CHEEK_WIDTH, LEFT_EDGE, RIGHT_EDGE, createKeyboard, length } from './ke
 import { createRig } from './rig';
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { createStudio } from './studio';
 import { planHands, sampleHands } from './plan';
 import { applyEdit, type Pair } from './feedback';
 import { KEYBOARD_HEIGHT_RATIO, PIANO_BOTTOM_RATIO, type MidiNote } from '../types/piano';
@@ -24,26 +24,22 @@ export async function createStage(canvas: HTMLCanvasElement) {
   });
   renderer.setClearColor(0x000000, 0);
   renderer.toneMapping = T.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 0.95;
+  renderer.toneMappingExposure = 0.82;
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = T.PCFSoftShadowMap;
+  renderer.shadowMap.type = T.PCFShadowMap;
 
   const scene = new T.Scene();
-  const pmrem = new T.PMREMGenerator(renderer);
-  const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.03);
-  pmrem.dispose();
-  scene.environment = envTarget.texture;
-  scene.environmentIntensity = 0.48;
+  const studio = createStudio(scene, renderer);
 
   // Build the 88-key 3D keyboard immediately so first paint never waits for pianist.glb.
-  const keyboard = createKeyboard(scene);
+  const keyboard = createKeyboard(scene, studio.shadeKey);
   let rig: ReturnType<typeof createRig> | null = null;
   let disposed = false;
   new GLTFLoader()
     .loadAsync('/pianist.glb')
     .then((asset) => {
       if (disposed) return;
-      rig = createRig(scene, asset.scene);
+      rig = createRig(scene, asset.scene, studio.shadeSkin);
     })
     .catch((err) => {
       console.warn('Hand model unavailable; 3D keyboard remains active', err);
@@ -77,51 +73,6 @@ export async function createStage(canvas: HTMLCanvasElement) {
     camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
   };
   updateCameraFrustum();
-
-  // Concert stage multi-point lighting:
-  // 1. Controlled cool overhead + warm keybed ground bounce
-  const sky = new T.HemisphereLight(0xe8efff, 0x4e3242, 0.44);
-
-  // 2. Warm raking key spotlight covering all 88 keys & hands
-  const sun = new T.DirectionalLight(0xffeedb, 2.15);
-  sun.position.set(bedCenter - 5, 6, 20);
-  sun.shadow.radius = 2.2;
-  sun.shadow.intensity = 0.72;
-  sun.target.position.set(bedCenter, 2.5, 0);
-  scene.add(sun.target);
-  sun.castShadow = true;
-  Object.assign(sun.shadow.camera, {
-    left: -32,
-    right: 32,
-    bottom: -14,
-    top: 14,
-    near: 0.1,
-    far: 55
-  });
-  sun.shadow.camera.updateProjectionMatrix();
-  sun.shadow.mapSize.set(4096, 1024);
-  sun.shadow.normalBias = 0.009;
-  sun.shadow.bias = -0.00018;
-
-  // 3. Cool back-rim light sculpting knuckles, fingernails & glossy ebony key bevels
-  const rim = new T.DirectionalLight(0xa4caff, 1.25);
-  rim.position.set(bedCenter, 18, 5);
-  rim.target.position.set(bedCenter, 2, 0);
-  scene.add(rim.target);
-
-  // 4. Subtle magenta stage glow from the fluid edge reflecting onto key tops
-  const stageGlow = new T.DirectionalLight(0xff5cb8, 0.42);
-  stageGlow.position.set(bedCenter, length + 6, 3.5);
-  stageGlow.target.position.set(bedCenter, length * 0.4, 0);
-  scene.add(stageGlow.target);
-
-  // 5. Subtle warm bounce off the ivory keys onto the undersides of the fingers
-  const bounce = new T.DirectionalLight(0xffcfb8, 0.26);
-  bounce.position.set(bedCenter + 12, -8, 6);
-  bounce.target.position.set(bedCenter, 2, 1);
-  scene.add(bounce.target);
-
-  scene.add(sky, sun, rim, stageGlow, bounce);
 
   let plan: ReturnType<typeof planHands> = [[], []];
   let worker: Worker | undefined;
@@ -193,20 +144,17 @@ export async function createStage(canvas: HTMLCanvasElement) {
         });
       keyboard.update(showHands ? t : -Infinity, pressed);
       rig?.visible(showHands);
-      if (!showHands || !rig) {
-        renderer.render(scene, camera);
-        return;
-      }
-      rig.pose(sampleHands(plan, t), keyboard);
-      renderer.render(scene, camera);
+      const poses = showHands && rig ? sampleHands(plan, t) : undefined;
+      const contacts = poses && rig ? rig.pose(poses, keyboard) : undefined;
+      if (poses && contacts) keyboard.highlight(poses, contacts, pressed);
+      studio.render(camera, contacts);
     },
     dispose() {
       disposed = true;
       worker?.terminate();
       rig?.dispose();
       keyboard.dispose();
-      sun.shadow.dispose();
-      envTarget.dispose();
+      studio.dispose();
       renderer.dispose();
     }
   };
