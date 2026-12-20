@@ -274,6 +274,26 @@ for (const song of fs.readdirSync('public').filter((n) => n.endsWith('.mid'))) {
     if (song.startsWith('Unravel')) assert(stats.refingered > 0 && stats.redistributed > 0);
   }
   if (song.startsWith('Unravel')) {
+    // A long right-hand chord over a moving left hand must remain planted
+    // all the way to note-off, with or without worker feedback.
+    for (const style of ['female', 'male']) {
+      rig.setStyle(style);
+      for (let t = 23409; t < 25135; t += 16) {
+        keyboard.update(t, pressed);
+        const poses = sampleHands(plan, t);
+        const pads = rig.pose(poses, keyboard)[1];
+        for (const key of [86, 94, 98]) {
+          const f = poses[1].contacts.indexOf(key);
+          assert(f >= 0 && poses[1].fingers[f] > 0.9, style + ' released ' + key + ' at ' + t);
+          assert(Math.abs(pads.padX[f] - keyCenter(key)) < 0.22);
+          assert(
+            pads.padZ[f] - keyboard.top(key, pads.padY[f]) < 0.08,
+            style + ' lifted ' + key + ' at ' + t
+          );
+        }
+      }
+      checkVoicing(25134, plan, [[], [86, null, 94, null, 98]], 0.08);
+    }
     // Previously an eleventh in one hand. Without geometry feedback the
     // new split alone still leaves D5 and F5 hovering above the keys.
     if (!process.argv.includes('--base'))

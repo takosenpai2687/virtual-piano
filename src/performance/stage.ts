@@ -230,7 +230,11 @@ export async function createStage(fx: FluidFx) {
       // An edit near the playhead must not delay all future chords.
       if (edits.length)
         edits = edits.filter((edit) => {
-          if (playing && showHands && Math.abs(edit.t - t) <= 650) return true;
+          if (playing && showHands && edit.t <= t + 650) {
+            // Do not swap fingerings halfway through a sustained chord.
+            const hold = Math.max(edit.pair[0]?.hold ?? 0, edit.pair[1]?.hold ?? 0);
+            if (t <= edit.t + hold + 650) return true;
+          }
           applyEdit(plan, edit.pair, edit.t);
           return false;
         });

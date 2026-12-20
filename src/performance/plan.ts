@@ -147,6 +147,25 @@ export function shapesFor(notes: Hit[], dir: number, t: number) {
     const span = Math.abs(ordered[0].x - ordered[ordered.length - 1].x);
     if (span > 9) error += 30 + 8 * (span - 9) ** 2;
     if (span === 7 && digits.length === 2 && (digits[0] !== 0 || digits[1] !== 4)) error += 1.8;
+    // The middle finger reaches over the black-key lip while the outer
+    // fingers stay on white fronts. Use the open grip for a sustained octave.
+    if (
+      hold >= 600 &&
+      wide === 2 &&
+      keys[0] &&
+      keys[2] &&
+      keys[4] &&
+      digits.length === 3 &&
+      !thumb.black &&
+      ordered[1].black &&
+      !ordered[2].black &&
+      span === 7 &&
+      voicing === undefined
+    ) {
+      wide = 3;
+      x =
+        ordered.reduce((sum, n, i) => sum + n.x - dir * shapes[wide][digits[i]], 0) / digits.length;
+    }
     const pose: Pose = { t, x, depth, wide, hold, keys, fingers, ends, voicing };
     // Rest the wrist lower on the front white-key surface. A playing
     // thumb needs a little more depth to stay clear of the front edge.
@@ -451,11 +470,15 @@ function sample(path: Pose[], t: number, home: number) {
   const distance = Math.abs(a.x - b.x);
   // Reserve a contact plateau before moving the wrist towards the next key.
   const interval = b.t - a.t;
-  const planted = Math.min(a.hold, interval * (a.voicing !== undefined ? 0.66 : 0.32));
-  const duration = Math.min(
-    interval - planted,
-    148 + distance * 34 + Math.abs(b.wide - a.wide) * 32
+  // Bound preparation in milliseconds. A long interval between attacks
+  // is not a rest while the current chord is still sounding.
+  const travel = 148 + distance * 34 + Math.abs(b.wide - a.wide) * 32;
+  const preparation = Math.min(travel, 125 + distance * 12);
+  const planted = Math.min(
+    a.hold,
+    Math.max(interval - preparation, interval * (a.voicing !== undefined ? 0.66 : 0.32))
   );
+  const duration = Math.min(interval - planted, travel);
   const u = Number.isFinite(b.t) ? ease((t - b.t + duration) / duration) : 0;
   const lift =
     Math.sin(Math.PI * u) * Math.min(1, distance * 0.35 + Math.abs(b.depth - a.depth) * 0.5);
@@ -464,7 +487,9 @@ function sample(path: Pose[], t: number, home: number) {
     if (!h) return 0;
     const continuing = b.t !== Infinity && b.held?.[i]?.key === h.key && b.keys[i] === null;
     if (continuing) return v || 0.94;
-    const down = Math.min(h.end - a.t, interval * (a.voicing !== undefined ? 0.69 : 0.6));
+    // Reserve a short lift only when the finger must prepare another attack.
+    const reset = Math.min(100, interval * (a.voicing !== undefined ? 0.31 : 0.4));
+    const down = Math.min(h.end - a.t, interval - reset);
     return (v || 0.94) * (1 - ease((t - a.t - down) / Math.min(100, (interval - down) * 0.78)));
   });
   const press = ease(1 - (b.t - t) / Math.min(82, (b.t - a.t) * 0.55));
@@ -485,7 +510,7 @@ function sample(path: Pose[], t: number, home: number) {
     targets: a.keys.map((key, i) => (b.fingers[i] * press > strength[i] ? b.keys[i] : key)),
     breath:
       (a.breath ?? 0) +
-      ((b.breath ?? 0) - (a.breath ?? 0)) * ease((t - a.t) / (b.t - a.t)) +
+      ((b.breath ?? 0) - (a.breath ?? 0)) * ease((t - a.t - planted) / (interval - planted)) +
       0.65 * relax,
     wide: a.wide * previous + b.wide * u,
     proximity: Math.min(600, t - a.t, b.t - t),
