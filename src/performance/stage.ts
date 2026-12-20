@@ -33,7 +33,7 @@ export async function createStage(fx: FluidFx) {
   renderer.shadowMap.type = T.PCFShadowMap;
 
   const scene = new T.Scene();
-  const studio = createStudio(scene, fx, KEYBOARD_HEIGHT_RATIO / STAGE_RATIO);
+  const studio = createStudio(scene, fx);
 
   // Build the 88-key 3D keyboard immediately so first paint never waits for pianist.glb.
   const keyboard = createKeyboard(scene, studio.shadeKey);
@@ -162,8 +162,11 @@ export async function createStage(fx: FluidFx) {
       console.warn('Could not start hand refinement', err);
     }
   }
-  // Draw once per resize/toggle. The final pass masks labels behind fingers and nails.
+  // One padded cell per key, with both glyphs centred about the key's own axis.
   const canvas = document.createElement('canvas');
+  const cell = 128;
+  canvas.width = 11 * cell;
+  canvas.height = 8 * cell;
   const labels = new T.CanvasTexture(canvas);
   let keys: KeyboardRect[] = [];
   function setLabels(next: KeyboardRect[]) {
@@ -172,30 +175,31 @@ export async function createStage(fx: FluidFx) {
       studio.setLabels(null);
       return;
     }
-    const dpr = renderer.getPixelRatio();
-    const bed = height * KEYBOARD_HEIGHT_RATIO;
-    canvas.width = Math.round(width * dpr);
-    canvas.height = Math.round(bed * dpr);
     const ctx = canvas.getContext('2d')!;
-    ctx.scale(dpr, dpr);
-    const size = Math.min(width * 0.0075, height * 0.016);
-    ctx.font = '600 ' + size + 'px sans-serif';
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const font = cell / 3.5;
+    ctx.font = '600 ' + font + 'px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (const key of keys) {
       if (!key.text) continue;
-      const x = key.x + key.width / 2;
-      const y = bed * (key.isBlack ? 0.24 : 0.72) + size * 0.75;
+      const x = ((key.index % 11) + 0.5) * cell;
+      const y = (Math.floor(key.index / 11) + 0.5) * cell;
       ctx.fillStyle = key.isBlack ? 'white' : '#323542';
-      ctx.fillText(key.text, x, y);
+      ctx.fillText(key.text, x, y - font * 0.725);
       ctx.fillText(
         key.isBlack ? '↑' : midiKeyToNote[key.index + MIN_MIDI_KEY][0],
         x,
-        y + size * 1.45
+        y + font * 0.725
       );
     }
     labels.needsUpdate = true;
-    studio.setLabels(labels);
+    const span = 3.5 * Math.min(width * 0.0075, height * 0.016);
+    studio.setLabels(
+      labels,
+      (span * (RIGHT_EDGE - LEFT_EDGE)) / width,
+      (span * length) / (height * KEYBOARD_HEIGHT_RATIO)
+    );
   }
   let width = 0,
     height = 0;

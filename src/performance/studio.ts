@@ -82,7 +82,7 @@ const visibility = /* glsl */ `
   }
 `;
 
-export function createStudio(scene: T.Scene, fx: FluidFx, bedRatio: number) {
+export function createStudio(scene: T.Scene, fx: FluidFx) {
   const { renderer } = fx;
   // Cache linear scene radiance while the pose is stationary. Resolve MSAA
   // before applying the same ACES transform as direct-to-screen rendering.
@@ -107,10 +107,10 @@ export function createStudio(scene: T.Scene, fx: FluidFx, bedRatio: number) {
   const reflectedHand = new T.MeshBasicMaterial({ color: 0xc79580, vertexColors: true });
   const screen = new T.Scene(),
     screenCamera = new T.Camera();
+  const labels = { value: null as T.Texture | null };
+  const labelSpan = { value: new T.Vector2(1, 1) };
   const resolve = new T.ShaderMaterial({
     uniforms: {
-      labels: { value: null as T.Texture | null },
-      showLabels: { value: false },
       image: { value: surface.texture },
       skin: { value: surface.textures[1] }
     },
@@ -121,8 +121,6 @@ export function createStudio(scene: T.Scene, fx: FluidFx, bedRatio: number) {
     void main(){coord=uv;gl_Position=vec4(position.xy,0.,1.);}`,
     fragmentShader: `uniform sampler2D image;
     uniform sampler2D skin;
-    uniform sampler2D labels;
-    uniform bool showLabels;
     varying vec2 coord;
     void main(){
       vec4 col=texture2D(image,coord);
@@ -155,10 +153,6 @@ export function createStudio(scene: T.Scene, fx: FluidFx, bedRatio: number) {
       gl_FragColor=vec4(col.rgb/max(col.a,0.001),col.a);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
-      if(showLabels && mask.x < 0.001 && coord.y < ${bedRatio}) {
-        vec4 ink = texture2D(labels, vec2(coord.x,coord.y / ${bedRatio}));
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, ink.rgb, ink.a);
-      }
     }`
   });
   const plane = new T.Mesh(new T.PlaneGeometry(2, 2), resolve);
@@ -230,7 +224,7 @@ export function createStudio(scene: T.Scene, fx: FluidFx, bedRatio: number) {
 
   const pads = Array.from({ length: 10 }, () => new T.Vector4(0, 0, 0, 0));
   const radii = [0.43, 0.37, 0.38, 0.35, 0.31];
-  function shade(material: T.MeshPhysicalMaterial, key: boolean) {
+  function shade(material: T.MeshPhysicalMaterial, key: boolean, index = 0, black = false) {
     if (key) material.defines = { ...material.defines, KEY_SURFACE: 1 };
     const compile = material.onBeforeCompile;
     const cacheKey = material.customProgramCacheKey();
@@ -242,6 +236,33 @@ export function createStudio(scene: T.Scene, fx: FluidFx, bedRatio: number) {
       shader.uniforms.stageDepth = { value: depth };
       shader.uniforms.stageBounds = { value: bounds };
       if (key) {
+        shader.uniforms.labels = labels;
+        shader.uniforms.labelSpan = labelSpan;
+        shader.uniforms.cell = {
+          value: new T.Vector3(
+            (index % 11) + 0.5,
+            7.5 - Math.floor(index / 11),
+            black ? 0.76 : 0.28
+          )
+        };
+        shader.vertexShader =
+          'varying vec3 keyLocal;\n' +
+          shader.vertexShader.replace(
+            '#include <begin_vertex>',
+            '#include <begin_vertex>\nkeyLocal = position;'
+          );
+        shader.fragmentShader =
+          'varying vec3 keyLocal; uniform sampler2D labels; uniform vec2 labelSpan; uniform vec3 cell;\n' +
+          shader.fragmentShader.replace(
+            '#include <color_fragment>',
+            `#include <color_fragment>
+          vec2 local = (keyLocal.xy - vec2(0.,cell.z * ${length})) / labelSpan;
+          local.y += .42;
+          if (labelSpan.x > 0. && keyLocal.z > -.001 && max(abs(local.x),abs(local.y)) < .5) {
+            vec4 ink = texture2D(labels,(cell.xy+local)/vec2(11.,8.));
+            diffuseColor.rgb = mix(diffuseColor.rgb, ink.rgb*ink.rgb, ink.a);
+          }`
+          );
         shader.uniforms.pads = { value: pads };
         shader.uniforms.reflectionMap = { value: reflection.texture };
         shader.uniforms.reflectionVP = { value: mirrorVP };
@@ -312,9 +333,9 @@ export function createStudio(scene: T.Scene, fx: FluidFx, bedRatio: number) {
 
   return {
     present,
-    setLabels(labels: T.Texture | null) {
-      resolve.uniforms.labels.value = labels;
-      resolve.uniforms.showLabels.value = !!labels;
+    setLabels(texture: T.Texture | null, w = 1, h = 1) {
+      labels.value = texture;
+      labelSpan.value.set(texture ? w : 0, h);
     },
     resize(w: number, h: number) {
       width = w;
@@ -323,7 +344,8 @@ export function createStudio(scene: T.Scene, fx: FluidFx, bedRatio: number) {
       reflection.setSize(Math.ceil(w * dpr * 0.5), Math.ceil(h * dpr * 0.5));
       surface.setSize(Math.floor(w * dpr), Math.floor(h * dpr));
     },
-    shadeKey: (material: T.MeshPhysicalMaterial) => shade(material, true),
+    shadeKey: (material: T.MeshPhysicalMaterial, index: number, black: boolean) =>
+      shade(material, true, index, black),
     shadeSkin: (material: T.MeshPhysicalMaterial) => shade(material, false),
     render(camera: T.Camera, contacts?: ReturnType<ReturnType<typeof createRig>['pose']>) {
       for (let i = 0; i < pads.length; i++) {

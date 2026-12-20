@@ -86,7 +86,10 @@ function body(black: boolean, left: boolean, right: boolean) {
   return geometry;
 }
 
-export function createKeyboard(scene: T.Scene, shade?: (material: T.MeshPhysicalMaterial) => void) {
+export function createKeyboard(
+  scene: T.Scene,
+  shade?: (material: T.MeshPhysicalMaterial, index: number, black: boolean) => void
+) {
   const blackAt = new Map<number, number>(),
     whiteAt: number[] = [];
   const centers = Array.from({ length: KEY_COUNT }, (_, i) => keyCenter(i + MIN_KEY));
@@ -141,7 +144,7 @@ export function createKeyboard(scene: T.Scene, shade?: (material: T.MeshPhysical
       clearcoatRoughness: black ? 0.32 : 0.48,
       specularIntensity: black ? 0.82 : 0.5
     });
-    shade?.(material);
+    shade?.(material, i, black);
     const mesh = new T.Mesh(geometries.get(id), material);
     mesh.position.set(x, 0, black ? blackHeight : 0);
     mesh.receiveShadow = true;
