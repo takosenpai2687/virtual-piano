@@ -3,12 +3,7 @@ import keys from '@/assets/piano/keys.json';
 import type { MidiNote } from '@/types/piano';
 
 // Accurate-Salamander 6.3, CC BY 3.0. See public/piano-credits.txt.
-// Vite emits hashed URLs. Only the lightweight URL table is eager.
-const urls = import.meta.glob<string>('../assets/piano/**/*.mp3', {
-  eager: true,
-  query: '?url',
-  import: 'default'
-});
+import { PianoPacks } from './pianoPacks';
 type Id = number | string;
 const pedals = ['pedalD1', 'pedalD2', 'pedalU1', 'pedalU2'];
 export function releases(key: number, velocity: number) {
@@ -30,6 +25,7 @@ export function sampleId(key: number, velocity: number) {
 }
 
 export class PianoBank {
+  private packs = new PianoPacks();
   private cache = new Map<Id, AudioBuffer>();
   private pending = new Map<Id, Promise<void>>();
   private bytes = 0;
@@ -43,13 +39,8 @@ export class PianoBank {
 
   private async decode(id: Id) {
     const file = typeof id === 'string' ? 'fx/' + id : Math.floor(id / 100) + '-' + (id % 100);
-    const url = urls['../assets/piano/' + file + '.mp3'];
-    const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), 10000);
     try {
-      const response = await fetch(url, { signal: abort.signal });
-      if (!response.ok) throw new Error('Sample HTTP ' + response.status);
-      const buffer = await this.context.decodeAudioData(await response.arrayBuffer());
+      const buffer = await this.context.decodeAudioData(await this.packs.sample(file));
       this.cache.set(id, buffer);
       this.bytes += buffer.length * buffer.numberOfChannels * 4;
       for (const [old, b] of this.cache) {
@@ -62,8 +53,6 @@ export class PianoBank {
     } catch (e) {
       this.retry.set(id, Date.now() + 15000);
       console.warn('Piano sample unavailable', id, e);
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -95,7 +84,10 @@ export class PianoBank {
   }
 
   async warmup() {
-    if (!this.ready && !this.pending.size) this.retry.clear();
+    if (!this.ready && !this.pending.size) {
+      this.retry.clear();
+      this.packs.allowRetry();
+    }
     await Promise.all([...startup, ...pedals].map((id) => this.load(id)));
   }
 

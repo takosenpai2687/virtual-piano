@@ -2,13 +2,17 @@
 // Usage:
 //   node scripts/sync-oss.mjs             # upload new/changed files only
 //   node scripts/sync-oss.mjs --dry-run   # preview what would be uploaded
+import { planCleanup } from './oss-cleanup.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
 const DRY_RUN = process.argv.includes('--dry-run');
 const BUCKET = process.env.OSS_BUCKET || 'tako-threejs';
-const ENDPOINT = (process.env.OSS_ENDPOINT || 'oss-cn-shanghai.aliyuncs.com').replace(/^https?:\/\//, '');
+const ENDPOINT = (process.env.OSS_ENDPOINT || 'oss-cn-shanghai.aliyuncs.com').replace(
+  /^https?:\/\//,
+  ''
+);
 const PREFIX = (process.env.OSS_PREFIX || 'tako-piano').replace(/^\/+|\/+$/g, '');
 const ACCESS_KEY_ID = process.env.OSS_ACCESS_KEY_ID || '';
 const ACCESS_KEY_SECRET = process.env.OSS_ACCESS_KEY_SECRET || '';
@@ -44,7 +48,10 @@ function encodeOssKey(key) {
 
 function signV1(method, contentMd5, contentType, gmtDate, canonicalResource) {
   const stringToSign = [method, contentMd5, contentType, gmtDate, canonicalResource].join('\n');
-  const sig = crypto.createHmac('sha1', ACCESS_KEY_SECRET).update(stringToSign, 'utf8').digest('base64');
+  const sig = crypto
+    .createHmac('sha1', ACCESS_KEY_SECRET)
+    .update(stringToSign, 'utf8')
+    .digest('base64');
   return `OSS ${ACCESS_KEY_ID}:${sig}`;
 }
 
@@ -115,7 +122,8 @@ async function listRemoteEtags() {
     }
     const truncated = /<IsTruncated>true<\/IsTruncated>/.test(xml);
     const nextToken = xml.match(/<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/);
-    if (!truncated || !nextToken) break;
+    if (!truncated) break;
+    if (!nextToken) throw Error('Incomplete OSS listing');
     token = decodeXmlEntities(nextToken[1]);
   }
   return etags;
@@ -141,6 +149,52 @@ async function uploadObject(ossKey, buffer, contentType, cacheControl) {
   if (!res.ok) {
     throw new Error(`OSS PutObject failed for ${ossKey} (${res.status}): ${await res.text()}`);
   }
+}
+
+async function prune(targets, remote) {
+  const local = targets.map((t) => t.rel);
+  const entry = local.find((x) => /^assets\/index-[\w-]{8}\.js$/.test(x));
+  if (
+    !entry ||
+    !local.some((x) => x.startsWith('assets/piano-boot-')) ||
+    !local.includes('pianist.glb')
+  )
+    throw Error('Incomplete build, refusing cleanup');
+  // Netlify and GitHub Actions deploy independently. Never retire assets while
+  // the published HTML still targets a different build.
+  const page = await fetch('https://tako-piano.netlify.app/', { cache: 'no-store' });
+  if (!page.ok || !(await page.text()).includes('src="/' + entry + '"')) {
+    console.warn('Skipping cleanup until the published entry matches ' + entry);
+    return;
+  }
+  const stateKey = PREFIX + '/.sync/asset-retirement.json';
+  const prior = remote.has(stateKey) ? await (await requestObject('GET', stateKey)).json() : {};
+  const { remove, state } = planCleanup(PREFIX, local, remote, prior);
+  console.log('Stale objects in grace period:', Object.keys(state.pending).length);
+  for (const key of remove) {
+    console.log(DRY_RUN ? 'DRY-RUN DELETE' : 'DELETE', key);
+    if (!DRY_RUN) await requestObject('DELETE', key);
+  }
+  if (!DRY_RUN && JSON.stringify(prior) !== JSON.stringify(state)) {
+    await uploadObject(
+      stateKey,
+      Buffer.from(JSON.stringify(state)),
+      'application/json',
+      'no-store'
+    );
+  }
+}
+
+async function requestObject(method, key) {
+  const date = new Date().toUTCString();
+  const auth = signV1(method, '', '', date, '/' + BUCKET + '/' + key);
+  const res = await fetch('https://' + BUCKET + '.' + ENDPOINT + '/' + encodeOssKey(key), {
+    method,
+    headers: { Date: date, Authorization: auth },
+    redirect: 'error'
+  });
+  if (!res.ok) throw Error('OSS ' + method + ' ' + key + ' failed ' + res.status);
+  return res;
 }
 
 async function main() {
@@ -190,6 +244,7 @@ async function main() {
     uploadedBytes += buffer.length;
   }
 
+  if (process.argv.includes('--prune') && hasCreds) await prune(targets, remoteEtags);
   console.log(
     `\nDone (${DRY_RUN ? 'dry-run' : 'live'}): ${uploaded} uploaded (${(uploadedBytes / 1024).toFixed(1)} KB), ${skipped} skipped, target=oss://${BUCKET}/${PREFIX}/`
   );
