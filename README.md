@@ -52,17 +52,17 @@ At each onset, the planner extends the candidate fingering paths and retains tho
 C_t = C_{t-1} + J_L + J_R + \lambda \max(0, d_{\mathrm{safe}} - d) + S
 ```
 
-- $J_L$ and $J_R$ account for reach, wrist travel, held notes and [thumb crossings](src/performance/phrases.ts). The same leap costs more when there is less time to move.
-- When hand separation $d$ falls below the clearance required by the two spans, the shortfall is weighted by $\lambda$. Its value is 4 when both hands change pose and 1.25 otherwise.
+- $J_L$ and $J_R$ account for reach, wrist travel, held notes and [thumb crossings](src/performance/phrases.ts). Fast repeated notes favor alternating adjacent fingers. A rest makes changing position easier.
+- When hand separation $d$ falls below the clearance required by the two spans, the shortfall is weighted by $\lambda$. It decreases smoothly from 4 for simultaneous attacks to 1.25 when the hands play at least 80 ms apart.
 - $S$ is zero for one hand, 1.46 for a split and 4.6 for splitting a two-note octave.
 
 The search keeps up to **6 paths** normally and **32** for difficult passages such as fast runs or wide chords. A gap of more than 650 ms before the next onset reduces the beam to one path.
 
 ### 3. 3D contact verification and fingering refinement
 
-The [worker](src/performance/feedback.ts) checks the deformed pads against moving key surfaces. It can adjust wrist position and finger curl, swap fingers or redistribute notes. It rechecks nearby attacks before applying a correction.
+The [worker](src/performance/feedback.ts) checks each deformed finger pad against the tilted key surface at its playing depth. It can adjust wrist position and finger curl, swap fingers or redistribute notes. It rechecks nearby attacks before applying a correction.
 
-At **3:17.727 in Unravel**, changing the right hand from **2–4–5** to **1–2–4** on D5, F5 and B♭5 reduced the gap above D5 from **0.693 to 0.012** white-key widths. [See all four notes and remaining misses](docs/fingering-results.zh.md).
+In the [earlier benchmark](docs/fingering-results.zh.md) at **3:17.727 in Unravel**, changing the right hand from **2–4–5** to **1–2–4** on D5, F5 and B♭5 reduced the gap above D5 from **0.693 to 0.012** white-key widths.
 
 If more than ten distinct pitches start together, the animation keeps the outer notes and the eight strongest inner notes. Audio still follows the full MIDI file.
 
@@ -144,8 +144,8 @@ E(\delta) = 8\delta^2 + 24\max(0, \delta - 0.48)^2
 C_t = C_{t-1} + J_L + J_R + \lambda \max(0, d_{\mathrm{safe}} - d) + S
 ```
 
-- $J_L$ 和 $J_R$ 是左右手各自的代价，考虑落点、移腕、保留音和[穿指](src/performance/phrases.ts)。同样的跳进，留给手腕移动的时间越短，代价越高。
-- 当双手间距 $d$ 小于当前手型所需的安全距离时，按差额加罚。双手同时换位时权重 $\lambda$ 为 4，其他情况为 1.25。
+- $J_L$ 和 $J_R$ 是左右手各自的代价，考虑落点、移腕、保留音和[穿指](src/performance/phrases.ts)。快速同音连奏倾向于相邻手指轮换，休止后允许更自由地换位。
+- 当双手间距 $d$ 小于当前手型所需的安全距离时，按差额加罚。双手同时换位时权重 $\lambda$ 为 4，随后随两手起音时间差平滑下降，间隔达到 80 毫秒时为 1.25。
 - $S$ 表示双手分奏的代价。单手弹奏时为 0，双手分奏时通常为 1.46。若仅有两个音且构成八度，分奏代价提高至 4.6。
 
 普通段落最多保留 **6 条路径**，快速跑动、宽和弦等难段最多保留 **32 条**。若距离下一组起音超过 650 毫秒，仅保留累计代价最低的路径。
@@ -154,7 +154,7 @@ C_t = C_{t-1} + J_L + J_R + \lambda \max(0, d_{\mathrm{safe}} - d) + S
 
 [后台线程](src/performance/feedback.ts) 测量变形后的指腹与运动键面之间的间隙，尝试调整手腕位置、指节弯曲程度、指号或双手分工。采纳修正前，还会复查相邻起音。
 
-《Unravel》**3:17.727** 处，右手弹 D5、F5、B♭5 的指法从 **2、4、5 指**改为 **1、2、4 指**，D5 上方的指腹间隙从 **0.693 降至 0.012** 个白键宽。[查看这一拍四个音的实测结果和剩余偏差](docs/fingering-results.zh.md)。
+在[此前的指法测试](docs/fingering-results.zh.md)中，《Unravel》**3:17.727** 处，右手弹 D5、F5、B♭5 的指法从 **2、4、5 指**改为 **1、2、4 指**，D5 上方的指腹间隙从 **0.693 降至 0.012** 个白键宽。
 
 若同一时刻有超过十个不同音高起音，动画保留最高音、最低音和力度最大的八个内声部音，音频仍按完整 MIDI 播放。
 

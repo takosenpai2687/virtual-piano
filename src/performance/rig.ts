@@ -480,7 +480,14 @@ export function createRig(
             base.rotateY(roll[f] * (f === 4 ? mix(0, (v) => (v.blackThumb ? 1 : 0)) : relax));
           mid.quaternion.copy(p);
           mid.rotateX(midAngle);
-          const distalAngle = joint(dip, 3);
+          // Let the nail follow the middle phalanx as the hand opens.
+          // Keep the authored thumb and measured chord contacts intact.
+          const coupling = f === 0 ? 0 : (1 - calibrated) * (0.45 + 0.45 * idle) * (1 - relax);
+          const distalAngle = T.MathUtils.lerp(
+            joint(dip, 3),
+            T.MathUtils.clamp(midAngle * (0.43 - 0.12 * pose.fingers[f]), 0.03, 0.43),
+            coupling
+          );
           anatomy?.digit(f, baseAngle, midAngle, distalAngle, pose);
           tip.quaternion.copy(restTip);
           tip.rotateX(distalAngle);
@@ -491,7 +498,7 @@ export function createRig(
         const passes = onBlack ? 6 : 3;
         for (let iteration = 0; iteration < passes; iteration++) {
           const refine = onBlack && iteration === passes - 1;
-          const { margins, padX } = probe(keyboard, refine);
+          const { margins, padX, padY, padZ } = probe(keyboard, refine);
           fingers.forEach(({ base, mid }, f) => {
             // Correct lateral pad error in local space. Limit abduction
             // at each iteration and preserve calibrated contact angles.
@@ -500,6 +507,25 @@ export function createRig(
               const error = dir * (padX[f] - keyCenter(key));
               const turn = T.MathUtils.clamp(error * 0.31, -0.09, 0.09);
               base.rotateZ(turn * pose.fingers[f] * (1 - contact));
+            }
+            // Keep the unloaded pads beside a planted finger, not directly
+            // above it. Resolve only the lateral component still needed after
+            // accounting for height and playing depth. Thumb opposition is free.
+            if (!refine && f > 0 && pose.fingers[f] < 0.8 && contact < 1) {
+              const free = 1 - T.MathUtils.smoothstep(pose.fingers[f], 0, 0.8);
+              let steer = 0;
+              for (let j = Math.max(1, f - 1); j <= Math.min(4, f + 1); j++) {
+                if (j === f || !Number.isFinite(padX[j] + padX[f])) continue;
+                const side = Math.sign(j - f);
+                const radius = j === 4 || f === 4 ? 0.63 : 0.72;
+                const square =
+                  radius * radius - (padY[j] - padY[f]) ** 2 - (padZ[j] - padZ[f]) ** 2;
+                if (square <= 0) continue;
+                const clearance = dir * side * (padX[j] - padX[f]);
+                steer +=
+                  side * Math.max(0, Math.sqrt(square) - clearance) * (0.5 + 0.5 * pose.fingers[j]);
+              }
+              base.rotateZ(T.MathUtils.clamp(steer * 0.23, -0.045, 0.045) * free * (1 - contact));
             }
             const target =
               0.36 * (1 - Math.min(1, pose.fingers[f] + 0.09 * black[f])) + 0.32 * pose.lift;

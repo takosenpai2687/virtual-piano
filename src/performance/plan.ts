@@ -69,11 +69,15 @@ function transitionCost(last: Pose, digits: number[], ordered: Hit[], dir: numbe
   const k0 = last.keys[f0]!;
   const f1 = digits[0];
   const k1 = ordered[0].key;
-  const urgency = 0.55 + 0.45 * clamp(1 - dt / 450);
+  const rest = Math.max(0, last.t + dt - last.ends[f0]);
+  const urgency = (0.55 + 0.45 * clamp(1 - dt / 450)) * (1 - 0.85 * ease((rest - 70) / 240));
 
   if (k1 === k0) {
-    // Same key repeated: same finger is natural at moderate tempo.
-    return f1 === f0 ? 0 : 0.25 * urgency;
+    // Give a returning key time to reset under an adjacent finger.
+    // Slow repetitions stay planted; fast tremolos can alternate 2 and 3.
+    const fast = ease((165 - dt) / 55);
+    if (f1 === f0) return fast * 2.35;
+    return 0.34 * (1 - fast) + 0.42 * (Math.abs(f1 - f0) - 1) + (f1 > 2 ? fast * 0.09 : 0);
   }
 
   const dx = dir * (ordered[0].x - keyCenter(k0));
@@ -186,7 +190,7 @@ export function shapesFor(notes: Hit[], dir: number, t: number) {
   return result.sort((a, b) => a.cost - b.cost).slice(0, 12);
 }
 
-export function motionCost(last: Pose, p: Pose, dir: number) {
+export function motionCost(last: Pose, p: Pose, dir: number, refining = false) {
   const dt = p.t - last.t;
   const travel = Math.abs(p.x - last.x);
   let cost =
@@ -206,13 +210,51 @@ export function motionCost(last: Pose, p: Pose, dir: number) {
       dt
     );
   }
+  // Close onsets are often a voiced chord played slightly out of sync.
+  // Keep the individual attack times, but avoid a second wrist jump before
+  // the first pad has even left the key.
+  if (!refining && dt < 65) {
+    const linked = ease((65 - dt) / 48);
+    // Limit the extra cost of a genuine leap. The usual quadratic travel
+    // cost still applies, including when the worker checks a local edit.
+    cost += linked * (Math.min(1.85 * travel, 5) * travel + 2 * Math.abs(p.depth - last.depth));
+  }
+  if (
+    !refining &&
+    dt < 185 &&
+    last.t >= 0 &&
+    p.voicing === undefined &&
+    last.voicing === undefined &&
+    p.keys.some((key, i) => i !== first && key !== null) &&
+    last.keys.filter(Boolean).length > 1
+  ) {
+    const fast = ease((185 - dt) / 100);
+    for (let f = 0; f < 5; f++) {
+      const from = last.keys[f],
+        to = p.keys[f];
+      if (from === null || to === null || from === to) continue;
+      // Common tones may stay on one finger. Charge changes of pitch
+      // between chords without disturbing calibrated octave grips.
+      if (!p.keys.includes(from) && !last.keys.includes(to))
+        cost += fast * (Math.abs(from - to) <= 5 ? 3.4 : 1.1);
+    }
+  }
   if (last.busy)
     for (let f = 0; f < 5; f++) {
       const h = last.busy[f];
       if (!h || h.end <= p.t + 15 || p.keys.includes(h.key)) continue;
       const occupied = p.keys[f] !== null;
       const miss = Math.abs(keyCenter(h.key) - p.x - dir * shapes[p.wide][f]);
-      cost += occupied ? 6.5 : last.held?.[f] ? Math.min(2, Math.max(0, miss - 0.45) * 0.8) : 0;
+      const crossing =
+        last.held?.[f] &&
+        p.keys.some((k, j) => k !== null && j !== f && (k - h.key) * dir * (j - f) < 0);
+      cost += occupied
+        ? 6.5
+        : crossing
+          ? 4
+          : last.held?.[f]
+            ? Math.min(3, Math.max(0, miss - 0.45) * 1.4)
+            : 0;
     }
   return cost;
 }
@@ -251,7 +293,11 @@ export function attacks(notes: MidiNote[]) {
     do {
       const n = notes[i++],
         x = keyCenter(n.Key);
-      if (!group.some((a) => a.x === x))
+      const duplicate = group.find((a) => a.x === x);
+      if (duplicate) {
+        duplicate.end = Math.max(duplicate.end, n.TimeMs + n.DurationMs);
+        duplicate.vel = Math.max(duplicate.vel, n.Vel);
+      } else
         group.push({
           key: n.Key,
           x,
@@ -306,12 +352,14 @@ export function planHands(notes: MidiNote[], fixedWidth?: number): Plan {
           const lx = Math.max(0, Math.min(63, Math.round(a.pose.x) + 12));
           for (const b of rs) {
             const overlap = clearance(a.pose.wide) + clearance(b.pose.wide) - (b.pose.x - a.pose.x);
-            const both = a.pose !== left && b.pose !== right;
+            // Near-simultaneous attacks in opposite hands still need room
+            // for both wrists. Fade to the idle-hand cost as time opens up.
+            const simultaneous = ease(1 - Math.abs(a.pose.t - b.pose.t) / 80);
             const totalCost =
               state.cost +
               a.cost +
               b.cost +
-              Math.max(0, overlap) * (both ? 4 : 1.25) +
+              Math.max(0, overlap) * (1.25 + 2.75 * simultaneous) +
               (split > 0 && split < group.length ? splitCost : 0);
             const rm = fingerMask(b.pose);
             const rx = Math.max(0, Math.min(63, Math.round(b.pose.x) + 12));
@@ -380,7 +428,12 @@ export function planHands(notes: MidiNote[], fixedWidth?: number): Plan {
 function blackReach(p: Pose) {
   if (p.voicing !== undefined) return 0;
   const black = (i: number) => p.keys[i] !== null && Number.isInteger(keyCenter(p.keys[i]!));
-  if (black(0)) return 1.88 + 0.24 * p.wide;
+  // At maximum spread the wrist draws the thumb forward. Advance the
+  // outside pair together only if no longer finger would overshoot the bed.
+  if (black(0)) {
+    const outerPair = black(4) && !p.keys[1] && !p.keys[2] && !p.keys[3];
+    return 1.88 + 0.24 * p.wide + (outerPair ? 1.46 * ease(p.wide - 3) : 0);
+  }
   if (black(4)) return 0.48 + 0.12 * p.wide;
   return 0;
 }

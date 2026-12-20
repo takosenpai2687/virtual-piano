@@ -15,23 +15,26 @@ const blackHeight = 0.51;
 const half = 0.29;
 const taper = 0.135;
 const rake = 0.092;
-const corner = 0.05;
+const corner = 0.055;
+// Balance rail behind the visible key bed, in white-key widths.
+const pivot = 11.5;
+const throwAngle = 0.019;
+const approach = (n: MidiNote) => 59 - 31 * T.MathUtils.clamp(n.Vel / 127, 0, 1);
+
 const smooth = (v: number) => T.MathUtils.smoothstep(v, 0, 1);
 
 function body(black: boolean, left: boolean, right: boolean) {
   const y = black ? front : 0.065,
     b = black ? half - 0.027 : 0.466;
   const shape = new T.Shape();
+  shape.moveTo(-b, y + corner);
+  shape.quadraticCurveTo(-b, y, -b + corner, y);
+  shape.lineTo(b - corner, y);
+  shape.quadraticCurveTo(b, y, b, y + corner);
   if (black) {
-    shape.moveTo(-b, y + corner);
-    shape.quadraticCurveTo(-b, y, -b + corner, y);
-    shape.lineTo(b - corner, y);
-    shape.quadraticCurveTo(b, y, b, y + corner);
     shape.lineTo(b, length + 0.05);
     shape.lineTo(-b, length + 0.05);
   } else {
-    shape.moveTo(-b, y);
-    shape.lineTo(b, y);
     shape.lineTo(b, front - 0.075);
     if (right) shape.lineTo(0.18, front - 0.075);
     shape.lineTo(right ? 0.18 : b, length + 0.05);
@@ -43,6 +46,7 @@ function body(black: boolean, left: boolean, right: boolean) {
   const geometry = new T.ExtrudeGeometry(shape, {
     depth: black ? 0.83 : 0.63,
     bevelEnabled: true,
+    curveSegments: 4,
     bevelThickness: black ? 0.047 : 0.027,
     bevelSize: 0.025,
     bevelSegments: black ? 5 : 3
@@ -56,10 +60,29 @@ function body(black: boolean, left: boolean, right: boolean) {
       const rise = Math.max(0, 1 + z / blackHeight);
       const nose = 1 - smooth((pos.getY(i) - front - corner) / 0.32);
       pos.setX(i, pos.getX(i) * (1 - taper * rise));
-      pos.setY(i, pos.getY(i) + nose * rake * rise);
+      // Roll the last few bevel rings back towards the cap. Keep the
+      // underside of the nose inside the original collision footprint.
+      const shoulder = smooth((z + 0.052) / 0.052);
+      pos.setY(i, pos.getY(i) + nose * (rake * rise + 0.074 * shoulder));
     }
     geometry.computeVertexNormals();
   }
+  // Extrusion splits the bevel into separate triangles. Average normals
+  // across their shared positions without welding the UV seams.
+  const pos = geometry.attributes.position,
+    normals = geometry.attributes.normal;
+  const sums = new Map<string, T.Vector3>();
+  const aliases: T.Vector3[] = [];
+  const n = new T.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    const key = [pos.getX(i), pos.getY(i), pos.getZ(i)].map((v) => Math.round(v * 1e5)).join(',');
+    let sum = sums.get(key);
+    if (!sum) sums.set(key, (sum = new T.Vector3()));
+    aliases.push(sum);
+    sum.add(n.fromBufferAttribute(normals, i));
+  }
+  for (const sum of sums.values()) sum.normalize();
+  aliases.forEach(({ x, y, z }, i) => normals.setXYZ(i, x, y, z));
   return geometry;
 }
 
@@ -126,7 +149,11 @@ export function createKeyboard(scene: T.Scene, shade?: (material: T.MeshPhysical
     scene.add(mesh);
     return { mesh, black, events: [] as MidiNote[] };
   });
-  const heights = new Float64Array(KEY_COUNT);
+  const slopes = new Float64Array(KEY_COUNT);
+  // Intersect the rotated key plane at the actual depth of each pad.
+  function surface(i: number, y: number) {
+    return (keys[i].black ? blackHeight : 0) + slopes[i] * (Math.min(length + 0.08, y) - pivot);
+  }
   const glow = new Float32Array(KEY_COUNT);
   function paint(i: number, amount: number) {
     const { mesh, black } = keys[i];
@@ -136,7 +163,19 @@ export function createKeyboard(scene: T.Scene, shade?: (material: T.MeshPhysical
   return {
     prepare(notes: MidiNote[]) {
       for (const key of keys) key.events.length = 0;
-      for (const n of notes) keys[n.Key - MIN_KEY]?.events.push(n);
+      for (const n of notes) {
+        const events = keys[n.Key - MIN_KEY]?.events;
+        if (!events) continue;
+        const last = events[events.length - 1];
+        if (last?.TimeMs === n.TimeMs) {
+          // Two MIDI voices can share a key. There is only one lever.
+          events[events.length - 1] = {
+            ...n,
+            DurationMs: Math.max(n.DurationMs, last.DurationMs),
+            Vel: Math.max(n.Vel, last.Vel)
+          };
+        } else events.push(n);
+      }
     },
     update(t: number, pressed: Set<number>) {
       keys.forEach(({ events, black, mesh }, i) => {
@@ -144,21 +183,34 @@ export function createKeyboard(scene: T.Scene, shade?: (material: T.MeshPhysical
           r = events.length;
         while (l < r) {
           const m = (l + r) >> 1;
-          if (events[m].TimeMs <= t + 36) l = m + 1;
+          if (events[m].TimeMs <= t) l = m + 1;
           else r = m;
         }
         let amount = 0;
-        for (let j = Math.max(0, l - 2); j < l; j++) {
+        for (let j = Math.max(0, l - 1); j <= l && j < events.length; j++) {
           const n = events[j],
             age = t - n.TimeMs;
-          const end = Math.min(n.DurationMs, (events[j + 1]?.TimeMs ?? Infinity) - n.TimeMs - 38);
+          const next = events[j + 1];
+          const lead = Math.min(
+            approach(n),
+            0.48 * (n.TimeMs - (events[j - 1]?.TimeMs ?? -Infinity))
+          );
+          const interval = next ? next.TimeMs - n.TimeMs : Infinity;
+          const up = next ? interval - Math.min(approach(next), interval * 0.48) : Infinity;
+          const release = Math.min(65, up * 0.68);
+          const end = Math.min(n.DurationMs, up - release);
+          if (age < -lead || age >= end + release) continue;
           amount = Math.max(
             amount,
-            smooth((age + 36) / 36) * (1 - smooth((age - Math.max(0, end)) / 65))
+            smooth((age + lead) / lead) * (1 - smooth((age - end) / release))
           );
         }
         if (pressed.has(i + MIN_KEY)) amount = 1;
-        heights[i] = mesh.position.z = (black ? blackHeight : 0) - amount * (black ? 0.16 : 0.2);
+        const angle = amount * throwAngle;
+        mesh.rotation.x = angle;
+        mesh.position.y = pivot * (1 - Math.cos(angle));
+        mesh.position.z = (black ? blackHeight : 0) - pivot * Math.sin(angle);
+        slopes[i] = Math.tan(angle);
         paint(i, amount);
       });
     },
@@ -178,7 +230,7 @@ export function createKeyboard(scene: T.Scene, shade?: (material: T.MeshPhysical
           if (!keys[i]) return;
           const x = padX[f],
             y = padY[f],
-            gap = padZ[f] - heights[i];
+            gap = padZ[f] - surface(i, y);
           const black = keys[i].black;
           if (!(y >= (black ? front + rake : 0.065) && y <= length && gap >= -0.01 && gap < 0.14))
             return;
@@ -197,8 +249,8 @@ export function createKeyboard(scene: T.Scene, shade?: (material: T.MeshPhysical
       });
       keys.forEach((_, i) => paint(i, manual.has(i + MIN_KEY) ? 1 : glow[i]));
     },
-    top(key: number) {
-      return heights[key - MIN_KEY];
+    top(key: number, y: number) {
+      return surface(key - MIN_KEY, y);
     },
     // Conservative upper surface across a triangle's footprint. Also check
     // the neighbouring raised key when a finger straddles the edge.
@@ -207,11 +259,11 @@ export function createKeyboard(scene: T.Scene, shade?: (material: T.MeshPhysical
       let z = -Infinity;
       const i0 = Math.max(0, Math.floor(x0 - LEFT_EDGE));
       const i1 = Math.min(whiteAt.length - 1, Math.floor(x1 - LEFT_EDGE));
-      for (let i = i0; i <= i1; i++) z = Math.max(z, heights[whiteAt[i]]);
+      for (let i = i0; i <= i1; i++) z = Math.max(z, surface(whiteAt[i], y1));
       if (y1 >= front - 0.026) {
         for (let b = Math.ceil(x0 - half); b <= x1 + half; b++) {
           const idx = blackAt.get(b);
-          if (idx !== undefined) z = Math.max(z, heights[idx]);
+          if (idx !== undefined) z = Math.max(z, surface(idx, y1));
         }
       }
       return z;

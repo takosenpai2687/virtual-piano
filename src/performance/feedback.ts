@@ -40,7 +40,7 @@ function inspect(plan: Plan, t: number, rig: Rig, kb: Keyboard) {
       const x = keyCenter(k),
         dx = padX[f] - x,
         y = padY[f],
-        gap = padZ[f] - kb.top(k);
+        gap = padZ[f] - kb.top(k, y);
       const black = Number.isInteger(x);
       const edge = black
         ? 0.263
@@ -109,8 +109,8 @@ function alternatives(
     const a = prev[h],
       b = next[h],
       dir = h ? 1 : -1;
-    if (!p) return a && b ? motionCost(a, b, dir) : 0;
-    return (a ? motionCost(a, p, dir) : 0) + (b ? motionCost(p, b, dir) : 0);
+    if (!p) return a && b ? motionCost(a, b, dir, true) : 0;
+    return (a ? motionCost(a, p, dir, true) : 0) + (b ? motionCost(p, b, dir, true) : 0);
   };
   const initial = transition(0, old[0]) + transition(1, old[1]);
   function offer(pair: Pair, extra: number) {

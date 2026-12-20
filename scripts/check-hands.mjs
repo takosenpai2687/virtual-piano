@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MidiConverter } from '../src/services/midiConverter.ts';
-import { keyCenter, planHands, sampleHands, clearance } from '../src/performance/plan.ts';
+import { attacks, keyCenter, planHands, sampleHands, clearance } from '../src/performance/plan.ts';
 import { createRig } from '../src/performance/rig.ts';
 import { applyEdit, refinePlan } from '../src/performance/feedback.ts';
 import { MIN_KEY, KEY_COUNT, createKeyboard } from '../src/performance/keyboard.ts';
@@ -27,6 +27,45 @@ assert.equal(keyCenter(37), 1);
 keyboard.update(0, pressed);
 assert(keyboard.floor(1, 1, 4) > keyboard.floor(0.5, 0.5, 4));
 assert.equal(keyboard.floor(1, 1, 2), 0);
+// The skinned-pad solver must see exactly the plane rendered at each depth.
+const note = (Key, TimeMs, DurationMs, Vel = 90) => ({ Key, TimeMs, DurationMs, Vel });
+for (const key of [60, 61]) {
+  const rest = keyboard.top(key, 4);
+  keyboard.prepare([note(key, 500, 180, 35), note(key, 500, 60, 110), note(key, 580, 80)]);
+  keyboard.update(500, pressed);
+  const mesh = scene.children.find((o) => o.position.x === keyCenter(key));
+  assert(keyboard.top(key, 3.5) < keyboard.top(key, 6));
+  assert(keyboard.top(key, 6) < rest);
+  for (const y of [3.5, 6]) {
+    const point = mesh.localToWorld(new T.Vector3(0, y, 0));
+    assert(Math.abs(point.z - keyboard.top(key, point.y)) < 1e-6);
+    assert.equal(keyboard.floor(point.x, point.x, point.y), keyboard.top(key, point.y));
+  }
+  const bottom = keyboard.top(key, 4);
+  keyboard.update(542, pressed);
+  assert(keyboard.top(key, 4) > bottom);
+  keyboard.update(580, pressed);
+  assert.equal(keyboard.top(key, 4), bottom);
+  keyboard.update(800, pressed);
+  assert.equal(keyboard.top(key, 4), rest);
+}
+const unison = [note(60, 0, 180, 40), note(60, 0, 80, 108)];
+assert.deepEqual(attacks(unison), attacks(unison.slice().reverse()));
+assert.equal(attacks(unison)[0].group[0].end, 180);
+assert.equal(attacks(unison)[0].group[0].vel, 108);
+for (const key of [48, 72]) {
+  for (const interval of [95, 275]) {
+    const plan = planHands(
+      Array.from({ length: 8 }, (_, i) => note(key, 500 + i * interval, interval - 20))
+    );
+    const path = plan.find((hand) => hand.length === 8);
+    assert(path);
+    const digits = path.map((p) => p.keys.indexOf(key));
+    for (let i = 1; i < digits.length; i++) {
+      assert.equal(Math.abs(digits[i] - digits[i - 1]), interval === 95 ? 1 : 0);
+    }
+  }
+}
 // Two hands playing simultaneous white-key intervals. Measure the
 // actual distal skin rather than the nominal reach in the planner.
 for (const top of [84, 86, 88]) {
@@ -189,6 +228,28 @@ for (const root of [0, 2, 4, 7, 9])
       });
     }
 
+// Count transitions in the initial beam plan separately from geometry feedback.
+const transitions = { fastRepeats: 0, sameFinger: 0, hops: 0, largeMoves: 0 };
+function countTransitions(path) {
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1],
+      b = path[i];
+    if (b.t - a.t >= 125) continue;
+    if (Math.abs(b.x - a.x) > 4) transitions.largeMoves++;
+    for (const [f, key] of a.keys.entries()) {
+      if (key === null) continue;
+      if (b.keys[f] !== null && b.keys[f] !== key) transitions.hops++;
+      if (
+        a.keys.filter(Boolean).length === 1 &&
+        b.keys.filter(Boolean).length === 1 &&
+        b.keys.includes(key)
+      ) {
+        transitions.fastRepeats++;
+        if (b.keys[f] === key) transitions.sameFinger++;
+      }
+    }
+  }
+}
 let blackPads = 0,
   landed = 0;
 let outside = 0,
@@ -202,6 +263,7 @@ let samples = 0,
 for (const song of fs.readdirSync('public').filter((n) => n.endsWith('.mid'))) {
   const notes = await MidiConverter.parseMidiFile(file(song));
   const plan = planHands(notes);
+  plan.forEach(countTransitions);
   keyboard.prepare(notes);
   if (!process.argv.includes('--base')) {
     const replay = structuredClone(plan);
@@ -307,6 +369,7 @@ for (const song of fs.readdirSync('public').filter((n) => n.endsWith('.mid'))) {
     meshes++;
   }
 }
+console.log(transitions);
 console.log({ samples, meshes, hits, total, worst, outside, pads, offCenter, blackPads, landed });
 rig.dispose();
 keyboard.dispose();
