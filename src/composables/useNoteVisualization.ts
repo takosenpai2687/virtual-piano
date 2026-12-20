@@ -1,6 +1,12 @@
 import { computed, type Ref } from 'vue';
 import type { MidiNote, KeyboardRect, Bubble } from '@/types/piano';
-import { COLOR_WHEEL, MIN_MIDI_KEY, PIANO_TOP_RATIO, SHADOW_BLUR } from '@/types/piano';
+import {
+  noteEmission,
+  COLOR_WHEEL,
+  MIN_MIDI_KEY,
+  PIANO_TOP_RATIO,
+  SHADOW_BLUR
+} from '@/types/piano';
 
 /**
  * Composable for managing falling note visualization (bubbles)
@@ -53,7 +59,8 @@ export function useNoteVisualization(
       // Calculate bubble bottom Y position
       // The BOTTOM of the bubble should reach pianoY exactly at note.TimeMs
       // Bubble moves at 1 pixel per millisecond
-      const bottomY = pianoY - (note.TimeMs - playbackTime.value);
+      const age = currentTime - note.TimeMs;
+      const bottomY = pianoY + age;
       const y = bottomY - height;
 
       // Skip bubbles that haven't appeared yet (still above screen)
@@ -177,9 +184,19 @@ export function useNoteVisualization(
 
       c.fillStyle = gradient;
       c.shadowColor = mainColor;
-      c.shadowBlur = SHADOW_BLUR;
+      const emission = noteEmission(b, pianoY);
+      c.shadowBlur = SHADOW_BLUR * (1 + emission * 0.5);
 
       drawRoundRect(c, b.x, b.y, b.width, b.height, radius, true, false);
+
+      if (emission > 0) {
+        c.save();
+        c.globalCompositeOperation = 'lighter';
+        c.globalAlpha = emission * 0.22;
+        c.fillStyle = 'white';
+        c.fill();
+        c.restore();
+      }
 
       // Clip inside the note bar to render internal frosted-ice highlight & glittering crystals
       c.beginPath();

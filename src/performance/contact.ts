@@ -49,8 +49,9 @@ export function contactProbe(
   const deformed = bind.slice();
   function morph() {
     const values = mesh.morphTargetInfluences;
-    if (!values || !values.some((w, i) => previous[i] !== w)) return;
-    previous.set(values);
+    // The display mesh appends vein morphs outside the contact surface.
+    if (!values || !previous.some((w, i) => w !== values[i])) return;
+    for (let i = 0; i < previous.length; i++) previous[i] = values[i];
     deformed.set(bind);
     for (let i = 0; i < deltas.length; i++) {
       const w = values[i],

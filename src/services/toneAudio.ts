@@ -1,10 +1,26 @@
 import * as Tone from 'tone';
+import { StringResonance } from './stringResonance';
+import { PianoBank, sampleId, releases } from './pianoBank';
+import type { MidiNote } from '@/types/piano';
+
+type Voice = { source: AudioBufferSourceNode; envelope: GainNode };
+
+type Strike = Voice & { key: number; velocity: number; started: number };
 
 export class ToneAudioService {
-  private sampler: Tone.Sampler | null = null;
-  private isInitialized = false;
+  private bank?: PianoBank;
+  private limiter?: Tone.Limiter;
+  private activeNotes = new Map<number, Strike>();
+  private sustained = new Map<number, Strike>();
+  private resonance?: StringResonance;
+  private pedal = 0;
+  private scorePedal = 0;
+  private manualPedal = false;
+  private variants = [0, 0];
+  private pedalVoice?: Voice;
+  private voices = new Set<Voice>();
+  private waiting = new Map<number, symbol>();
   private audioContextReady = false;
-  private activeNotes: Map<number, { note: string; time: number }> = new Map();
   private silentOscillator: OscillatorNode | null = null;
 
   constructor() {
@@ -36,14 +52,6 @@ export class ToneAudioService {
         }
       }
     });
-  }
-
-  // Map MIDI note numbers to note names
-  private midiToNote(midi: number): string {
-    const notes = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-    const octave = Math.floor((midi - 12) / 12);
-    const noteIndex = (midi - 12) % 12;
-    return `${notes[noteIndex]}${octave}`;
   }
 
   private startSilentOscillator(): void {
@@ -85,48 +93,18 @@ export class ToneAudioService {
   }
 
   async init(): Promise<void> {
-    if (this.isInitialized) return;
+    if (this.bank) return;
+    this.limiter = new Tone.Limiter(-2).toDestination();
+    this.resonance = new StringResonance(Tone.context.rawContext as AudioContext, this.limiter);
+    this.bank = new PianoBank(Tone.context.rawContext as AudioContext);
+    // Do not hold up the visual boot sequence for audio downloads.
+    void this.bank.warmup();
+  }
 
-    try {
-      // Create sampler first (without starting audio context)
-      // Using Salamander Grand Piano samples (same as OnlinePianist)
-      // MIDI numbers as filenames: 24.mp3 = C1, 36.mp3 = C2, 60.mp3 = C4 (Middle C), etc.
-      this.sampler = new Tone.Sampler({
-        urls: {
-          C1: '24.mp3',
-          F1: '29.mp3',
-          C2: '36.mp3',
-          F2: '41.mp3',
-          C3: '48.mp3',
-          F3: '53.mp3',
-          C4: '60.mp3',
-          E4: '64.mp3',
-          F4: '65.mp3',
-          A4: '69.mp3',
-          C5: '72.mp3',
-          F5: '77.mp3',
-          G5: '79.mp3',
-          C6: '84.mp3',
-          C7: '96.mp3'
-        },
-        attack: 0.16,
-        release: 1,
-        volume: -8,
-        baseUrl: 'https://assets.onlinepianist.com/player/sounds/',
-        onload: () => {
-          console.log('Salamander Grand Piano samples loaded successfully');
-        }
-      }).toDestination();
-
-      // No reverb needed - Salamander samples already have natural room sound
-
-      this.isInitialized = true;
-      console.log('Tone.js sampler initialized successfully');
-    } catch (error) {
-      console.error('Failed to initialize Tone.js sampler:', error);
-      // Don't throw - allow app to continue without audio
-      this.isInitialized = false;
-    }
+  async prepare(notes: MidiNote[], time: number, initial = false) {
+    if (!this.bank) await this.init();
+    if (initial) await this.bank!.warmup();
+    await this.bank!.prepare(notes, time, initial);
   }
 
   private async ensureAudioContextStarted(): Promise<void> {
@@ -151,84 +129,159 @@ export class ToneAudioService {
   }
 
   get samplesReady(): boolean {
-    return this.sampler?.loaded ?? false;
+    return this.bank?.ready ?? false;
   }
 
   async startAudioContext(): Promise<void> {
     await this.ensureAudioContextStarted();
   }
 
-  playNote(midiNote: number, velocity: number = 127): void {
-    if (!this.sampler || !this.isInitialized) {
-      console.warn('Sampler not initialized');
+  playNote(key: number, velocity = 86): void {
+    if (!this.bank || !this.limiter || key < 21 || key > 108 || !Number.isInteger(key)) return;
+    if (velocity <= 0) {
+      this.releaseNote(key);
       return;
     }
-
-    // Try to resume if context is suspended
-    if (Tone.context.state === 'suspended') {
-      Tone.context
-        .resume()
-        .catch((err) => console.warn('Failed to resume suspended context:', err));
-      return; // Skip this note, will work on next one
+    velocity = Number.isFinite(velocity) ? Math.min(127, velocity) : 86;
+    if (Tone.context.state === 'suspended')
+      void this.ensureAudioContextStarted().catch(console.warn);
+    this.waiting.delete(key);
+    const sample = this.bank.find(key, velocity);
+    if (!sample) {
+      const token = Symbol();
+      this.waiting.set(key, token);
+      void this.bank.load(sampleId(key, velocity)).then(() => {
+        if (this.waiting.get(key) !== token) return;
+        this.waiting.delete(key);
+        if (this.bank?.ready) this.playNote(key, velocity);
+      });
+      return;
     }
+    const previous = this.activeNotes.get(key) ?? this.sustained.get(key);
+    if (previous) this.fade(previous, 0.09);
+    this.sustained.delete(key);
+    const voice = this.sound(sample.buffer, sample.gain, sample.rate, sample.attack, sample.offset);
+    voice.envelope.connect(this.resonance!.input);
+    const strike = Object.assign(voice, {
+      key,
+      velocity,
+      started: voice.source.context.currentTime
+    });
+    this.activeNotes.set(key, strike);
+    voice.source.addEventListener('ended', () => {
+      if (this.activeNotes.get(key) === strike) this.activeNotes.delete(key);
+      if (this.sustained.get(key) === strike) this.sustained.delete(key);
+    });
+  }
 
-    const note = this.midiToNote(midiNote);
+  private sound(buffer: AudioBuffer, gain: number, rate = 1, attack = 0.001, offset = 0) {
+    const ctx = Tone.context.rawContext as AudioContext;
+    const now = ctx.currentTime;
+    const source = ctx.createBufferSource(),
+      envelope = ctx.createGain();
+    source.buffer = buffer;
+    source.playbackRate.value = rate;
+    envelope.gain.setValueAtTime(0, now);
+    envelope.gain.linearRampToValueAtTime(gain, now + attack);
+    source.connect(envelope);
+    Tone.connect(envelope, this.limiter!);
+    const voice = { source, envelope };
+    this.voices.add(voice);
+    source.onended = () => {
+      source.disconnect();
+      envelope.disconnect();
+      this.voices.delete(voice);
+    };
+    source.start(now, offset);
+    return voice;
+  }
 
-    // Convert MIDI velocity (0-127) to gain (0-1)
-    const gain = velocity / 127;
+  private effect(name: string, db: number, rate = 1) {
+    const buffer = this.bank?.effect(name);
+    if (buffer) return this.sound(buffer, 10 ** ((db - 7) / 20), rate);
+  }
 
-    try {
-      // Trigger attack with velocity
-      this.sampler.triggerAttack(note, Tone.now(), gain);
+  setManualPedal(down: boolean) {
+    this.manualPedal = down;
+    this.setPedal(this.scorePedal);
+  }
 
-      // Track active note
-      this.activeNotes.set(midiNote, { note, time: Tone.now() });
-    } catch (error) {
-      console.error(`Failed to play note ${note}:`, error);
+  setPedal(value: number, silent = false) {
+    this.scorePedal = value;
+    const previous = this.pedal;
+    this.pedal = this.manualPedal ? 127 : value;
+    if (this.pedal === previous) return;
+    this.resonance?.pedal(this.pedal);
+    const down = this.pedal >= 64;
+    const wasDown = previous >= 64;
+    if (down === wasDown) return;
+    if (this.pedalVoice && this.voices.has(this.pedalVoice)) this.fade(this.pedalVoice, 0.055);
+    if (!silent) {
+      const variant = 1 + (this.variants[down ? 1 : 0]++ % 2);
+      this.pedalVoice = this.effect((down ? 'pedalD' : 'pedalU') + variant, down ? -39 : -45);
+    }
+    if (!down) {
+      const attenuation = 10 * Math.log10(Math.max(1, this.sustained.size));
+      for (const voice of this.sustained.values()) this.damp(voice, attenuation);
+      this.sustained.clear();
     }
   }
 
-  releaseNote(midiNote: number): void {
-    if (!this.sampler || !this.isInitialized) return;
-
-    const activeNote = this.activeNotes.get(midiNote);
-    if (!activeNote) return;
-
-    try {
-      // Trigger release
-      this.sampler.triggerRelease(activeNote.note, Tone.now());
-      this.activeNotes.delete(midiNote);
-    } catch (error) {
-      console.error(`Failed to release note ${activeNote.note}:`, error);
+  private damp(voice: Strike, attenuation = 0) {
+    const { key, velocity, source, started } = voice;
+    const half = this.pedal >= 23 && this.pedal < 64 ? (this.pedal - 22) / 42 : 0;
+    this.fade(voice, key >= 89 ? 2 : (key < 48 ? 0.56 : 0.36) + half * 1.5);
+    const { tail, rate } = releases(key, velocity);
+    if (tail) {
+      const age = source.context.currentTime - started;
+      const decay = velocity < 31 ? 2 : velocity < 45 ? 7 : key >= 77 ? 9 : 6;
+      this.effect(
+        tail,
+        -24 + 20 * Math.log10(velocity / 127) - age * decay - attenuation - half * 6,
+        rate
+      );
     }
   }
 
-  stopAllNotes(): void {
-    if (!this.sampler) return;
-
-    try {
-      this.sampler.releaseAll();
-      this.activeNotes.clear();
-    } catch (error) {
-      console.error('Failed to stop all notes:', error);
-    }
+  private fade(voice: Voice, seconds: number) {
+    const now = voice.source.context.currentTime;
+    voice.envelope.gain.cancelScheduledValues(now);
+    voice.envelope.gain.setTargetAtTime(0, now, seconds / 6);
+    voice.source.stop(now + seconds);
   }
 
-  setVolume(_midiNote: number, _volume: number): void {
-    // Tone.js handles volume through velocity on triggerAttack
-    // This is a placeholder for compatibility
+  releaseNote(key: number) {
+    this.waiting.delete(key);
+    const voice = this.activeNotes.get(key);
+    if (!voice) return;
+    this.activeNotes.delete(key);
+    const age = voice.source.context.currentTime - voice.started;
+    this.effect(
+      releases(key, voice.velocity).hammer,
+      -37 - 2 * age + 10 * Math.log10(voice.velocity / 127)
+    );
+    if (this.pedal >= 64 && key < 89) this.sustained.set(key, voice);
+    else this.damp(voice);
   }
 
-  dispose(): void {
-    this.stopSilentOscillator();
-    if (this.sampler) {
-      this.sampler.dispose();
-      this.sampler = null;
-    }
+  stopAllNotes() {
+    this.sustained.clear();
+    this.manualPedal = false;
+    this.setPedal(0, true);
+    this.waiting.clear();
+    for (const voice of this.voices) this.fade(voice, 0.035);
     this.activeNotes.clear();
-    this.isInitialized = false;
+  }
+
+  dispose() {
+    this.stopSilentOscillator();
+    this.stopAllNotes();
+    this.resonance?.dispose();
+    this.resonance = undefined;
+    this.limiter?.dispose();
+    this.limiter = undefined;
+    this.bank = undefined;
   }
 }
 
-// Singleton instance
 export const toneAudio = new ToneAudioService();

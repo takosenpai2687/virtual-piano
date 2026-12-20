@@ -35,10 +35,17 @@
 
     <!-- Timestamp Display (Current / Total) -->
     <div
-      class="absolute top-0 transform -translate-y-full bg-gray-900/90 backdrop-blur-md rounded-full text-white font-mono shadow-lg border border-gray-700"
-      style="right: 1rem; margin-bottom: 0.5rem; padding: 0.25rem 0.75rem; font-size: 0.875rem"
+      class="absolute top-0 right-3 flex items-center gap-1.5 -translate-y-full cursor-default"
+      @click.stop
+      @mousemove.stop="handleLeave"
     >
-      {{ formatTime(playbackTime) }} / {{ formatTime(totalDuration) }}
+      <slot />
+      <span
+        class="bg-gray-900/90 backdrop-blur-md rounded-full text-white font-mono shadow-lg border border-gray-700"
+        style="padding: 0 10px; line-height: 30px; font-size: 13px"
+      >
+        {{ formatTime(playbackTime) }} / {{ formatTime(totalDuration) }}</span
+      >
     </div>
 
     <!-- Hover Tooltip -->

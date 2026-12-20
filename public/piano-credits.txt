@@ -1,0 +1,20 @@
+Virtual Piano — piano recordings and key mapping
+
+Salamander Grand Piano V3, Yamaha C5 recordings by Alexander Holm
+https://github.com/sfzinstruments/SalamanderGrandPiano
+
+Accurate-Salamander Grand Piano V6.3 by Chisato Yamauchi
+Piano tuning by Hiroharu Narikawa
+https://www.ir.isas.jaxa.jp/~cyamauch/AccurateSalamander/
+https://archive.org/details/httpswww.ir.isas.jaxa.jpcyamauchaccuratesalamander
+
+Creative Commons Attribution 3.0 Unported (CC BY 3.0)
+https://creativecommons.org/licenses/by/3.0/
+
+Virtual Piano adapts soundbank 0 with all 16 velocity layers at 30 pitches,
+88 key mechanism sounds, 69 sampled releases and four pedal recordings.
+We shortened and faded long tails to fit 6–10 seconds for notes and up to
+3 seconds for effects, then encoded the audio as 48 kHz VBR MP3.
+We adapted the flat.Recommended DAW SFZ key mapping, velocity boundaries,
+tuning, gain and onset settings for Web Audio. Pedal resonance uses a
+custom stereo convolution model, separate from the recorded pedal noises.

@@ -1,25 +1,4 @@
 <template>
-  <div
-    v-if="rendered && enabled && !visible && !mobile"
-    class="fixed bottom-0 left-0 w-full pointer-events-none z-20 font-semibold text-center"
-    style="height: 24%; font-size: min(0.75vw, 1.6vh)"
-  >
-    <span
-      v-for="key in keys"
-      :key="key.index"
-      class="absolute"
-      :style="{
-        left: key.x + key.width / 2 + 'px',
-        top: key.isBlack ? '24%' : '72%',
-        color: key.isBlack ? 'white' : '#323542',
-        transform: 'translateX(-50%)'
-      }"
-    >
-      <template v-if="key.text">
-        {{ key.text }}<br />{{ key.isBlack ? '↑' : midiKeyToNote[key.index + MIN_MIDI_KEY][0] }}
-      </template>
-    </span>
-  </div>
   <button
     type="button"
     :disabled="failed"
@@ -39,7 +18,7 @@
 </template>
 <script setup lang="ts">
 import { ref, onUnmounted, watch, computed, toRaw } from 'vue';
-import { MIN_MIDI_KEY, midiKeyToNote, type KeyboardRect, type MidiNote } from '../types/piano';
+import { type KeyboardRect, type MidiNote } from '../types/piano';
 import type { createStage } from '../performance/stage';
 import type { FluidFx } from '../performance/fluidFx';
 const props = defineProps<{
@@ -47,12 +26,12 @@ const props = defineProps<{
   playing: boolean;
   time: number;
   keys: KeyboardRect[];
-  mobile: boolean;
+  showLabels: boolean;
+  styleName: 'male' | 'female';
 }>();
 let pipeline: FluidFx | null = null;
 const enabled = ref(localStorage.getItem('pianistHands') !== 'off');
 const ready = ref(false),
-  rendered = ref(false),
   failed = ref(false);
 const visible = computed(() => enabled.value && (props.playing || props.time > 0));
 let stage: Awaited<ReturnType<typeof createStage>> | undefined;
@@ -77,6 +56,8 @@ function start() {
         return;
       }
       stage = s;
+      stage.setStyle(props.styleName);
+      refreshLabels();
       prepare();
       ready.value = true;
     } catch (e) {
@@ -116,20 +97,29 @@ function draw(t: number, width: number, height: number, pressed: Set<number>) {
   previousVisible = visible.value;
   try {
     stage.render(t, width, height, pressed, visible.value, props.playing);
-    rendered.value = true;
     last = t;
     w = width;
     h = height;
     return true;
   } catch (error) {
     ready.value = false;
-    rendered.value = false;
     failed.value = true;
     console.warn('Falling back to canvas', error);
     return false;
   }
 }
-defineExpose({ draw, waitReady });
+function refreshLabels() {
+  stage?.setLabels(props.showLabels ? toRaw(props.keys) : []);
+}
+watch([() => props.keys, () => props.showLabels], refreshLabels);
+defineExpose({ draw, waitReady, enabled, failed });
+watch(
+  () => props.styleName,
+  (style) => {
+    stage?.setStyle(style);
+    last = -1;
+  }
+);
 watch(enabled, () => {
   last = -1;
   start();

@@ -1,18 +1,26 @@
 <template>
-  <div class="relative inline-block z-20">
+  <div class="uploader relative inline-block z-20">
     <button
       @click="showUpload = !showUpload"
       class="bg-gradient-to-r from-pink-600 to-red-600 hover:from-pink-500 hover:to-red-500 text-white rounded-full shadow-lg font-extrabold transition-all flex items-center active:scale-95"
-      style="padding: 0.5rem 1rem; font-size: 0.875rem"
+      aria-label="Upload MIDI"
+      :aria-expanded="showUpload"
+      style="height: var(--button); padding: 0 10px; gap: 5px"
     >
-      <AppIcon name="upload" style="margin-right: 0.5rem" />
-      {{ showUpload ? 'Hide' : 'Upload' }}
+      <AppIcon name="upload" style="font-size: var(--icon)" />
+      <span class="hidden sm:inline">{{ showUpload ? 'Hide' : 'Upload' }}</span>
     </button>
 
     <div
       v-if="showUpload"
-      class="absolute top-full left-1/2 transform -translate-x-1/2 bg-white/95 backdrop-blur rounded-lg shadow-xl"
-      style="margin-top: 0.5rem; padding: 1rem; width: 20rem"
+      class="upload-panel absolute top-full left-0 bg-white/95 backdrop-blur rounded-lg shadow-xl"
+      style="
+        margin-top: 0.5rem;
+        padding: 1rem;
+        width: min(20rem, 88vw);
+        max-height: calc(100dvh - var(--panel-offset, 64px));
+        overflow: auto;
+      "
     >
       <h3 class="font-bold text-gray-800" style="font-size: 1.125rem; margin-bottom: 0.75rem">
         Upload MIDI File
@@ -113,3 +121,15 @@ const onFileSelect = async (event: Event) => {
   }
 };
 </script>
+<style scoped>
+@media (max-width: 440px) {
+  .uploader {
+    position: static;
+  }
+  .upload-panel {
+    left: 50%;
+    transform: translateX(-50%);
+    --panel-offset: 110px;
+  }
+}
+</style>

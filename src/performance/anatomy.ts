@@ -63,11 +63,13 @@ export function createAnatomy(mesh: T.SkinnedMesh) {
     arch: [0.003, 0.011, 0.006, -0.005][i],
     tendon: targets['extensor_' + name],
     joint: targets['knuckle_' + name],
-    flex: targets['flex_' + name]
+    flex: targets['flex_' + name],
+    pip: targets['squeeze_' + name + '_02'],
+    dip: targets['squeeze_' + name + '_03']
   }));
   const smooth = T.MathUtils.smoothstep;
   return {
-    digit(f: number, curl: number, bend: number, pose: Pose) {
+    digit(f: number, curl: number, bend: number, distal: number, pose: Pose) {
       const load = pose.fingers[f];
       const spread = smooth(pose.wide, 0, 4);
       if (f === 0) {
@@ -75,6 +77,8 @@ export function createAnatomy(mesh: T.SkinnedMesh) {
         web(0.003 * open, -0.004 * open);
         thenar(-0.007 * load, 0.004 * (1 - spread));
         outer(-0.004 * pose.fingers[4], 0.004 * spread);
+        if (targets.squeeze_thumb_03 !== undefined)
+          values[targets.squeeze_thumb_03] = smooth(distal + 0.11 * load, 0, 0.32);
         values[targets.thumb_abduction] = open;
         values[targets.wrist_extension] = smooth(pose.lift + pose.breath * 0.4 + 0.18, 0, 1);
         return;
@@ -87,6 +91,9 @@ export function createAnatomy(mesh: T.SkinnedMesh) {
       values[d.tendon] = 0.18 + 0.38 * (1 - base) + 0.27 * load + 0.17 * spread;
       values[d.joint] = 0.2 + 0.56 * base + 0.24 * load;
       values[d.flex] = folded;
+      // A loaded joint compresses more than one merely passing through the same angle.
+      if (d.pip !== undefined) values[d.pip] = smooth(bend + 0.16 * load, 0.08, 1.08);
+      if (d.dip !== undefined) values[d.dip] = smooth(distal + 0.085 * load, 0.015, 0.5);
     }
   };
 }

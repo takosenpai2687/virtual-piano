@@ -82,7 +82,7 @@ const visibility = /* glsl */ `
   }
 `;
 
-export function createStudio(scene: T.Scene, fx: FluidFx) {
+export function createStudio(scene: T.Scene, fx: FluidFx, bedRatio: number) {
   const { renderer } = fx;
   // Cache linear scene radiance while the pose is stationary. Resolve MSAA
   // before applying the same ACES transform as direct-to-screen rendering.
@@ -108,7 +108,12 @@ export function createStudio(scene: T.Scene, fx: FluidFx) {
   const screen = new T.Scene(),
     screenCamera = new T.Camera();
   const resolve = new T.ShaderMaterial({
-    uniforms: { image: { value: surface.texture }, skin: { value: surface.textures[1] } },
+    uniforms: {
+      labels: { value: null as T.Texture | null },
+      showLabels: { value: false },
+      image: { value: surface.texture },
+      skin: { value: surface.textures[1] }
+    },
     transparent: true,
     depthTest: false,
     depthWrite: false,
@@ -116,32 +121,44 @@ export function createStudio(scene: T.Scene, fx: FluidFx) {
     void main(){coord=uv;gl_Position=vec4(position.xy,0.,1.);}`,
     fragmentShader: `uniform sampler2D image;
     uniform sampler2D skin;
+    uniform sampler2D labels;
+    uniform bool showLabels;
     varying vec2 coord;
     void main(){
       vec4 col=texture2D(image,coord);
-      vec2 mask=texture2D(skin,coord).rg;
-      // Short-range screen-space diffusion in linear light. A narrower
-      // blue profile and depth rejection preserve creases and silhouettes.
-      if(mask.y>.95){
+      // Depth, exposed skin, optical thinness, diffuse fraction. Only
+      // diffuse light travels under skin. Leave the specular return sharp.
+      vec4 mask=texture2D(skin,coord);
+      if(mask.y>.05){
         vec2 pixel=1./vec2(textureSize(image,0));
-        float radius=max(1.,.055/pixel.x/52.);
-        vec3 total=col.rgb, weights=vec3(1.);
+        float radius=max(.8,(.042+.038*mask.z)/pixel.x/52.);
+        vec3 original=col.rgb*mask.w;
+        vec3 total=original, weights=vec3(1.);
+        // Two diffusion lengths per colour. The broad lobe transports
+        // more red into shadow, especially at fingertips and webbing.
         vec2 axis=vec2(1.,0.);
-        for(int i=0;i<8;i++){
-          float r=i<4?1.:2.;
+        for(int i=0;i<12;i++){
+          float r=i<4?.72:(i<8?1.48:2.6);
           vec2 uv=coord+axis*pixel*radius*r;
-          vec2 tap=texture2D(skin,uv).rg;
-          float accept=smoothstep(.85,1.,tap.y)*(1.-smoothstep(.002,.012,abs(mask.x-tap.x)));
-          vec3 w=accept*exp(-r*r*vec3(.55,1.15,1.8));
-          total+=texture2D(image,uv).rgb*w;
+          vec4 tap=texture2D(skin,uv);
+          float depthGap=abs(mask.x-tap.x);
+          float accept=smoothstep(.55,.98,tap.y)*(1.-smoothstep(.0018,.0065,depthGap));
+          vec3 profile=.68*exp(-r*r*vec3(1.1,1.8,2.7))
+                      +.32*exp(-r*r*vec3(.26,.64,1.12));
+          vec3 w=accept*profile;
+          total+=texture2D(image,uv).rgb*tap.w*w;
           weights+=w;
-          axis=i==3?vec2(.707,.707):vec2(-axis.y,axis.x);
+          axis=i==3?vec2(.707,.707):(i==7?vec2(.924,.383):vec2(-axis.y,axis.x));
         }
-        col.rgb=mix(col.rgb,total/weights,.36);
+        col.rgb+=(total/weights-original)*mask.y*(.42+.24*mask.z);
       }
       gl_FragColor=vec4(col.rgb/max(col.a,0.001),col.a);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
+      if(showLabels && mask.x < 0.001 && coord.y < ${bedRatio}) {
+        vec4 ink = texture2D(labels, vec2(coord.x,coord.y / ${bedRatio}));
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, ink.rgb, ink.a);
+      }
     }`
   });
   const plane = new T.Mesh(new T.PlaneGeometry(2, 2), resolve);
@@ -236,6 +253,12 @@ export function createStudio(scene: T.Scene, fx: FluidFx) {
         `
         );
       }
+      if (!key)
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <opaque_fragment>',
+          `skinInfo.w=clamp(luminance(totalDiffuse)/max(luminance(outgoingLight),.0001),0.,1.);
+        #include <opaque_fragment>`
+        );
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', '#include <common>\n' + visibility)
         .replace(
@@ -276,7 +299,7 @@ export function createStudio(scene: T.Scene, fx: FluidFx) {
             reflectedLight.directSpecular+=mirrorColor.rgb*gloss*visibility*.48;
             reflectedLight.directSpecular+=min(bounce,vec3(.4))*visibility*.35*contact;
           #else
-            skinInfo=vec4(vViewPosition.z/60.,1.-vNail,0.,1.);
+            skinInfo=vec4(vViewPosition.z/60.,1.-plate,thin,1.);
             reflectedLight.directDiffuse+=min(bounce,vec3(.3))*visibility*diffuseColor.rgb*.22;
             reflectedLight.directSpecular+=bounce*.055*vNail*visibility;
           #endif
@@ -289,6 +312,10 @@ export function createStudio(scene: T.Scene, fx: FluidFx) {
 
   return {
     present,
+    setLabels(labels: T.Texture | null) {
+      resolve.uniforms.labels.value = labels;
+      resolve.uniforms.showLabels.value = !!labels;
+    },
     resize(w: number, h: number) {
       width = w;
       height = h;

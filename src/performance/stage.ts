@@ -1,13 +1,20 @@
 import type { FluidFx } from './fluidFx';
 import { CHEEK_WIDTH, LEFT_EDGE, RIGHT_EDGE, createKeyboard, length } from './keyboard';
-import { createRig } from './rig';
+import { createRig, loadSkin, type HandStyle } from './rig';
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { createStudio } from './studio';
 import { planHands, sampleHands } from './plan';
 import { applyEdit, type Pair } from './feedback';
 import plannerWorkerUrl from './planner.worker?worker&url';
-import { KEYBOARD_HEIGHT_RATIO, PIANO_BOTTOM_RATIO, type MidiNote } from '../types/piano';
+import {
+  KEYBOARD_HEIGHT_RATIO,
+  PIANO_BOTTOM_RATIO,
+  MIN_MIDI_KEY,
+  midiKeyToNote,
+  type KeyboardRect,
+  type MidiNote
+} from '../types/piano';
 
 // Full 88-key flush-bottom framing with a true overhead PerspectiveCamera:
 // - Bottom 24%: 88 piano keys flush with bottom edge (z=0 aligns 100% linearly with 2D notes)
@@ -26,21 +33,53 @@ export async function createStage(fx: FluidFx) {
   renderer.shadowMap.type = T.PCFShadowMap;
 
   const scene = new T.Scene();
-  const studio = createStudio(scene, fx);
+  const studio = createStudio(scene, fx, KEYBOARD_HEIGHT_RATIO / STAGE_RATIO);
 
   // Build the 88-key 3D keyboard immediately so first paint never waits for pianist.glb.
   const keyboard = createKeyboard(scene, studio.shadeKey);
   let rig: ReturnType<typeof createRig> | null = null;
   let disposed = false;
   let modelChanged = false;
+  let style: HandStyle = 'male';
+  const skins = new Map<HandStyle, Awaited<ReturnType<typeof loadSkin>>>();
+  const pending = new Set<HandStyle>();
+  function setStyle(next: HandStyle) {
+    style = next;
+    if (!rig) return;
+    const cached = skins.get(next);
+    rig.setStyle(next, cached);
+    modelChanged = true;
+    if (cached || pending.has(next)) return;
+    pending.add(next);
+    loadSkin(next)
+      .then((skin) => {
+        if (disposed) return skin.dispose();
+        skins.set(next, skin);
+        if (style === next) {
+          rig?.setStyle(next, skin);
+          modelChanged = true;
+        }
+      })
+      .catch((e) => console.warn('Skin textures unavailable', e))
+      .finally(() => pending.delete(next));
+  }
   // A manual note may finish fading after the last key-up event.
   let fading = false;
-  new GLTFLoader()
-    .loadAsync('/pianist.glb')
-    .then((asset) => {
+  const relief = fetch('/hands/relief.bin')
+    .then(async (response) => {
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (!response.ok || bytes.length !== 320 * 430 * 4) throw new Error('Invalid hand relief');
+      return bytes;
+    })
+    .catch((error) => {
+      console.warn('Hand relief unavailable', error);
+      return undefined;
+    });
+  Promise.all([new GLTFLoader().loadAsync('/pianist.glb'), relief])
+    .then(([asset, field]) => {
       if (disposed) return;
-      rig = createRig(scene, asset.scene, studio.shadeSkin);
-      modelChanged = true;
+      rig = createRig(scene, asset.scene, studio.shadeSkin, field);
+      setStyle(style);
     })
     .catch((err) => {
       console.warn('Hand model unavailable; 3D keyboard remains active', err);
@@ -123,9 +162,46 @@ export async function createStage(fx: FluidFx) {
       console.warn('Could not start hand refinement', err);
     }
   }
+  // Draw once per resize/toggle. The final pass masks labels behind fingers and nails.
+  const canvas = document.createElement('canvas');
+  const labels = new T.CanvasTexture(canvas);
+  let keys: KeyboardRect[] = [];
+  function setLabels(next: KeyboardRect[]) {
+    keys = next;
+    if (!keys.length || !width) {
+      studio.setLabels(null);
+      return;
+    }
+    const dpr = renderer.getPixelRatio();
+    const bed = height * KEYBOARD_HEIGHT_RATIO;
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(bed * dpr);
+    const ctx = canvas.getContext('2d')!;
+    ctx.scale(dpr, dpr);
+    const size = Math.min(width * 0.0075, height * 0.016);
+    ctx.font = '600 ' + size + 'px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const key of keys) {
+      if (!key.text) continue;
+      const x = key.x + key.width / 2;
+      const y = bed * (key.isBlack ? 0.24 : 0.72) + size * 0.75;
+      ctx.fillStyle = key.isBlack ? 'white' : '#323542';
+      ctx.fillText(key.text, x, y);
+      ctx.fillText(
+        key.isBlack ? '↑' : midiKeyToNote[key.index + MIN_MIDI_KEY][0],
+        x,
+        y + size * 1.45
+      );
+    }
+    labels.needsUpdate = true;
+    studio.setLabels(labels);
+  }
   let width = 0,
     height = 0;
   return {
+    setStyle,
+    setLabels,
     prepare(notes: MidiNote[]) {
       plan = planHands(notes);
       keyboard.prepare(notes);
@@ -147,6 +223,7 @@ export async function createStage(fx: FluidFx) {
         width = w;
         height = h;
         studio.resize(w, Math.round(h * STAGE_RATIO));
+        setLabels(keys);
         updateCameraFrustum();
       }
       // Do not replace the current gesture under a moving hand.
@@ -168,9 +245,11 @@ export async function createStage(fx: FluidFx) {
     },
     dispose() {
       disposed = true;
+      skins.forEach((skin) => skin.dispose());
       stopWorker();
       rig?.dispose();
       keyboard.dispose();
+      labels.dispose();
       studio.dispose();
     }
   };

@@ -6,7 +6,7 @@
 
 Play an **88-key piano** in your browser, or open a MIDI file and watch two 3D hands work out the fingering. Follow the falling notes, slow a passage down, or pause to inspect a chord.
 
-[Play online](https://tako-piano.netlify.app/) · [How fingering works](#midi-fingering-planning) · [Run locally](#run-locally)
+<h3 align="center"><a href="https://tako-piano.netlify.app/">Play online</a></h3>
 
 ![A cascading diagonal run of colored notes above both 3D hands and purple swirls of light above the keys in This Game.](screenshots/this-game-run.jpg)
 
@@ -17,7 +17,7 @@ _This Game · Animenz · 0:47.950 — Both hands voice chords beneath a cascadin
 - **Hands and keys.** Each [Blender hand](docs/hand-asset.md) has 28 bones, 14 pose-driven shapes and 61,907 rendered vertices. Watch the palm open for an octave and the middle fingers curl over the keys. Skin folds respond to finger flexion. In 3D playback, a key loses its highlight when the finger lifts, even if the note sustains.
 - **Motion and light.** Falling notes leave trails that freeze on pause. The notes reveal a stationary glitter pattern as they pass. Each strike sends a plume through the fluid, stirs the star field and casts a faint tint on nearby keys and fingertips.
 - **Rendering.** A single Three.js WebGL2 renderer draws the notes, fluid, hands and keyboard. The piano and hands share an HDR render target with ACES tone mapping. A Canvas 2D fallback keeps the piano playable without WebGL2.
-- **Playback.** Choose one of 17 arrangements or upload a MIDI file. Seek, change speed from 0.5× to 2×, or play with the computer keyboard, mouse or touch. Tone.js plays Salamander Grand Piano samples.
+- **Playback.** Choose one of 17 arrangements or upload a MIDI file. Seek, change speed from 0.5× to 2×, or play with the computer keyboard, mouse or touch. The piano loads all 16 Accurate-Salamander 6.3 velocity layers on demand. MIDI CC64 controls sustain and simulated string resonance. Hold the backquote key (left of 1 on US keyboards) to pedal manually.
 
 ## MIDI fingering planning
 
@@ -86,6 +86,8 @@ npm run dev
 
 Code is licensed under [Apache 2.0](LICENSE). See [docs/hand-asset.md](docs/hand-asset.md) for hand-mesh credits (Pablo Mesquida / Blender Studio Human Base Meshes). Fluid simulation architecture is inspired by [PavelDoGreat/WebGL-Fluid-Simulation](https://github.com/PavelDoGreat/WebGL-Fluid-Simulation).
 
+[Piano samples and mapping](public/piano-credits.txt) by Alexander Holm, Chisato Yamauchi and Hiroharu Narikawa are adapted under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). To rebuild the included samples, install FFmpeg with libmp3lame and run `python scripts/build-piano.py <path-to-zip>` with the [6.3 FLAC archive](https://archive.org/details/httpswww.ir.isas.jaxa.jpcyamauchaccuratesalamander).
+
 ---
 
 <a id="chinese"></a>
@@ -96,7 +98,7 @@ Code is licensed under [Apache 2.0](LICENSE). See [docs/hand-asset.md](docs/hand
 
 在浏览器里弹奏 **88 键钢琴**，或打开 MIDI 文件，看三维双手如何分配指法。可以跟着下落的音符练习，放慢难句，也可以随时暂停，观察一个和弦的手型。
 
-[在线体验](https://tako-piano.netlify.app/) · [指法原理](#midi-指法规划) · [本地运行](#本地运行)
+<h3 align="center"><a href="https://tako-piano.netlify.app/">Play online</a></h3>
 
 ![双手分跨高低音区，右手上方的音符沿斜线落入粉色涡流。](screenshots/gurenge-descending-run.jpg)
 
@@ -107,7 +109,7 @@ _《紅蓮華》· 3:24.659　右手同时按下 D5、F♯5 和 D6，随后从 D
 - **手型与触键** 每只 [Blender 手模](docs/hand-asset.md) 有 28 根骨骼、14 个形态键和 61,907 个渲染顶点。弹八度时，掌弓展开，指节细纹随手指弯曲而变化。三维自动演奏时，高亮跟随指腹触键，手指离开后声音仍可延续。
 - **音符与流体** 音符下落时映出固定位置的细碎闪光，尾迹随暂停定格。触键激起的流体带动背景星尘，光柱的颜色也会映在附近的琴键和指尖上。
 - **渲染管线** 音符、流体、双手和键盘共用一个 Three.js WebGL2 渲染器。双手与琴键在同一 HDR 缓冲区中渲染，经 ACES 色调映射后合成。缺少 WebGL2 支持时，仍可使用 Canvas 2D 键盘演奏。
-- **播放与练习** 内置 17 首改编曲，支持上传 MIDI、拖动进度和 0.5× 至 2× 变速。可用电脑键盘、鼠标或触屏演奏，音源采用 Tone.js 加载的 Salamander 三角钢琴采样。
+- **播放与练习** 内置 17 首改编曲，支持上传 MIDI、拖动进度和 0.5× 至 2× 变速。可用电脑键盘、鼠标或触屏演奏，按需加载 Accurate-Salamander 6.3 的全部 16 档力度采样。MIDI CC64 控制延音和模拟琴弦共鸣。手动演奏时按住反引号键（美式键盘数字 1 左侧）踩下踏板，松开即抬起。
 
 ## MIDI 指法规划
 
@@ -175,3 +177,5 @@ npm run dev
 ## 开源协议与致谢
 
 项目代码采用 [Apache 2.0](LICENSE) 协议；手部模型署名与授权说明见 [docs/hand-asset.md](docs/hand-asset.md)；流体仿真管线灵感源自 [PavelDoGreat/WebGL-Fluid-Simulation](https://github.com/PavelDoGreat/WebGL-Fluid-Simulation)。
+
+[钢琴采样与键位映射](public/piano-credits.txt)改编自 Alexander Holm、Chisato Yamauchi 和 Hiroharu Narikawa 的作品，采用 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) 许可。仓库已包含采样。如需重新生成，安装支持 libmp3lame 的 FFmpeg，下载 [6.3 版 FLAC 压缩包](https://archive.org/details/httpswww.ir.isas.jaxa.jpcyamauchaccuratesalamander)，执行 `python scripts/build-piano.py <压缩包路径>`。

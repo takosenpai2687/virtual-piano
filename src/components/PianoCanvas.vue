@@ -28,7 +28,8 @@
 
     <PianistHands
       :keys="keyboardRects"
-      :mobile="isMobile"
+      :show-labels="!isMobile && showLabels"
+      :style-name="handStyle"
       ref="hands"
       :notes="midiNotes"
       :time="playbackTime"
@@ -71,7 +72,43 @@
       :total-duration="totalDuration"
       :format-time="formatTime"
       @seek="setTime"
-    />
+    >
+      <button
+        v-if="hands?.enabled && !hands.failed"
+        type="button"
+        class="hand-choice"
+        :title="handStyle === 'male' ? 'Switch to female hands' : 'Switch to male hands'"
+        @click="switchHands"
+      >
+        <span aria-hidden="true">{{ handStyle === 'male' ? '♂' : '♀' }}</span>
+        {{ handStyle === 'male' ? 'Male' : 'Female' }}
+      </button>
+      <button
+        v-if="!isMobile"
+        type="button"
+        class="label-toggle"
+        :aria-pressed="showLabels"
+        aria-label="Keyboard shortcuts"
+        :title="showLabels ? 'Hide keyboard shortcuts' : 'Show keyboard shortcuts'"
+        @click="toggleLabels"
+      >
+        <svg
+          viewBox="0 0 24 24"
+          width="18"
+          height="18"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          aria-hidden="true"
+        >
+          <path d="M2 12Q6 4.5 12 4.5T22 12Q18 19.5 12 19.5T2 12Z" />
+          <circle cx="12" cy="12" r="3" />
+          <path v-if="!showLabels" d="M3 3L21 21" stroke="#111827" stroke-width="4" />
+          <path v-if="!showLabels" d="M3 3L21 21" />
+        </svg>
+      </button>
+    </ProgressBar>
 
     <div v-if="loadingScore" class="score-loading" role="status">
       <span aria-hidden="true"
@@ -166,7 +203,35 @@
   }
 }
 
-/* GitHub Link Styles */
+.hand-choice,
+.label-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
+  min-width: 32px;
+  border-radius: 999px;
+  background: rgb(17 24 39 / 92%);
+  border: 1px solid #374151;
+  color: #e5e7eb;
+  font-size: 13px;
+  font-weight: 600;
+}
+.hand-choice {
+  padding: 0 10px;
+}
+.hand-choice span {
+  color: #f9a8d4;
+  font-size: 17px;
+}
+.label-toggle[aria-pressed='true'] {
+  color: #f9a8d4;
+}
+.hand-choice:hover,
+.label-toggle:hover {
+  background: #374151;
+}
 .github-link {
   transition: all 0.3s ease;
 }
@@ -249,8 +314,19 @@ import {
 const PIANO_KEYDOWN_COLOR_TOP = '#F50057';
 const PIANO_KEYDOWN_COLOR_BOT = '#C2185B';
 const WAVE_COLOR = '#F50057'; // Wave border color (Cyan)
-const NOTE_DURATION_MULTIPLIER = 1.67; // Multiplier for note sustain duration (1.67 = 67% longer)
 
+const showLabels = ref(localStorage.getItem('pianoLabels') !== 'off');
+const handStyle = ref<'male' | 'female'>(
+  localStorage.getItem('pianoHandStyle') === 'female' ? 'female' : 'male'
+);
+function toggleLabels() {
+  showLabels.value = !showLabels.value;
+  localStorage.setItem('pianoLabels', showLabels.value ? 'on' : 'off');
+}
+function switchHands() {
+  handStyle.value = handStyle.value === 'male' ? 'female' : 'male';
+  localStorage.setItem('pianoHandStyle', handStyle.value);
+}
 const hands = ref<InstanceType<typeof PianistHands>>();
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const fluidCanvasRef = ref<HTMLCanvasElement | null>(null);
@@ -297,7 +373,7 @@ const {
   cycleSpeed,
   cyclePlayMode,
   formatTime,
-  seekTo: setTime
+  seekTo
 } = playbackControls;
 
 // Initialize wave animation composable
@@ -430,9 +506,11 @@ const calcTotalDuration = () => {
     totalDuration.value = 1000;
     return;
   }
-  const lastNote = midiNotes.value[midiNotes.value.length - 1];
-  // Total duration is when last note ends
-  totalDuration.value = lastNote.TimeMs + lastNote.DurationMs;
+  const pedals = midiNotes.value[0].Pedals;
+  totalDuration.value = midiNotes.value.reduce(
+    (end, n) => Math.max(end, n.TimeMs + n.DurationMs),
+    pedals?.[pedals.length - 1]?.time ?? 0
+  );
 };
 
 let pendingPlay: symbol | null = null;
@@ -454,8 +532,25 @@ function cancelNotes() {
   activeNoteTimeouts.forEach((timer) => clearTimeout(timer));
   activeNoteTimeouts.clear();
   keyboardInteraction?.cleanup();
-  engine.clearCurrentKeys();
   toneAudio.stopAllNotes();
+  engine.clearCurrentKeys();
+}
+
+let pedalIndex = 0;
+function restorePedal() {
+  const track = midiNotes.value[0]?.Pedals ?? [];
+  pedalIndex = 0;
+  while (pedalIndex < track.length && track[pedalIndex].time < playbackTime.value) pedalIndex++;
+  toneAudio.setPedal(track[pedalIndex - 1]?.value ?? 0, true);
+}
+
+function setTime(time: number) {
+  cancelNotes();
+  seekTo(time);
+  if (isPlaying.value) {
+    restorePedal();
+    void toneAudio.prepare(midiNotes.value, playbackTime.value, true);
+  }
 }
 
 const reset = (showLoading = true) => {
@@ -523,13 +618,17 @@ const play = async () => {
     if (pendingPlay !== request || !midiNotes.value.length) return;
     if (!toneAudio.samplesReady) {
       debugText.value = 'LOADING PIANO…';
-      await Tone.loaded();
     }
+    await toneAudio.prepare(
+      midiNotes.value,
+      playbackTime.value >= totalDuration.value ? 0 : playbackTime.value,
+      true
+    );
     if (pendingPlay !== request) return;
     if (!toneAudio.samplesReady) throw new Error('Piano samples unavailable');
   } catch (err) {
     if (pendingPlay !== request) return;
-    debugText.value = 'PIANO UNAVAILABLE · RELOAD TO RETRY';
+    debugText.value = 'PIANO UNAVAILABLE · PRESS PLAY TO RETRY';
     console.error('Failed to start piano:', err);
     return;
   } finally {
@@ -539,6 +638,7 @@ const play = async () => {
   if (playbackTime.value >= totalDuration.value) {
     playbackTime.value = 0;
   }
+  restorePedal();
   debugText.value = '';
   isPlaying.value = true;
   lastFrameTime = performance.now();
@@ -547,6 +647,7 @@ const play = async () => {
 const pause = () => {
   hideScoreLoading();
   pendingPlay = null;
+  cancelNotes();
   debugText.value = 'PAUSED';
   isPlaying.value = false;
 };
@@ -582,6 +683,18 @@ const nextSong = () => {
 const playNextSong = () => advanceTo(getNextSheetKey());
 
 const playNotesInTimeRange = (fromTime: number, toTime: number) => {
+  const track = midiNotes.value[0]?.Pedals;
+  while (track && pedalIndex < track.length && track[pedalIndex].time < toTime) {
+    const { time, value } = track[pedalIndex++];
+    const change = setTimeout(
+      () => {
+        scheduledAttacks.delete(change);
+        toneAudio.setPedal(value);
+      },
+      Math.max(0, (time - fromTime) / playbackSpeed.value)
+    );
+    scheduledAttacks.add(change);
+  }
   // Find and play all notes that should trigger in this time range
   for (const note of midiNotes.value) {
     const noteStartTime = note.TimeMs;
@@ -607,13 +720,12 @@ const playNotesInTimeRange = (fromTime: number, toTime: number) => {
         engine.addCurrentKey(midiKey);
         engine.playSound(midiKey, vel);
 
-        // Schedule note release with duration multiplier for better sustain
-        const adjustedDuration = (note.DurationMs * NOTE_DURATION_MULTIPLIER) / playbackSpeed.value;
+        const adjustedDuration = note.DurationMs / playbackSpeed.value;
         const timeout = setTimeout(() => {
           engine.removeCurrentKey(midiKey);
           engine.setKeyVolume(midiKey, 1.0);
           activeNoteTimeouts.delete(midiKey);
-        }, adjustedDuration - 10);
+        }, adjustedDuration);
 
         // Clear any existing timeout for this key
         if (activeNoteTimeouts.has(midiKey)) {
@@ -896,7 +1008,7 @@ const drawKey = (r: KeyboardRect, currentKeysSet: Set<number>) => {
   removeShadow();
 
   // Skip rendering keyboard text on mobile devices
-  if (!isMobile.value) {
+  if (!isMobile.value && showLabels.value) {
     ctx.font = KB_FONT;
     const xOffset = ctx.measureText(r.text || '').width / 2;
 
@@ -1074,6 +1186,7 @@ const update = () => {
     advancedTo = playbackTime.value;
     advancedBy = deltaMs;
 
+    void toneAudio.prepare(midiNotes.value, playbackTime.value);
     // Play notes that should trigger in this time range
     playNotesInTimeRange(previousTime, playbackTime.value);
 
@@ -1208,8 +1321,7 @@ onMounted(async () => {
     engine,
     keyboardRects,
     canvasRef,
-    triggerManualPlayEffects,
-    NOTE_DURATION_MULTIPLIER
+    triggerManualPlayEffects
   );
 
   // Initialize volume
@@ -1260,6 +1372,7 @@ onMounted(async () => {
   };
 
   window.addEventListener('keydown', handleKeyDown);
+  window.addEventListener('blur', keyboardInteraction.blur);
   window.addEventListener('keyup', keyboardInteraction.onKeyUp);
   window.addEventListener('click', handleOutsideClick);
   document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -1305,6 +1418,7 @@ onUnmounted(() => {
     window.removeEventListener('keydown', handleKeyDown);
   }
   if (keyboardInteraction) {
+    window.removeEventListener('blur', keyboardInteraction.blur);
     window.removeEventListener('keyup', keyboardInteraction.onKeyUp);
   }
   window.removeEventListener('click', handleOutsideClick);

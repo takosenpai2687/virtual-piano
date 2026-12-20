@@ -4,6 +4,8 @@ export interface MidiNote {
   Key: number;
   DurationMs: number;
   Vel: number;
+  // Stored once on the first note so saved JSON scores retain their pedal track.
+  Pedals?: { time: number; value: number }[];
 }
 
 export interface PianoSheet {
@@ -33,6 +35,13 @@ export interface Bubble {
   height: number;
   color: string;
   keyboardRectIndex: number;
+}
+
+// Bars travel one pixel per millisecond. Derive the strike from position so seeking is reversible.
+export function noteEmission(bar: Bubble, pianoY: number): number {
+  const age = bar.y + bar.height - pianoY;
+  if (age < 0 || bar.y >= pianoY) return 0;
+  return 0.75 + 0.25 * Math.max(0, 1 - age / 120);
 }
 
 export interface AudioElement extends HTMLAudioElement {

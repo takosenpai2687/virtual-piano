@@ -9,9 +9,10 @@ export function useKeyboardInteraction(
   engine: PianoEngine,
   keyboardRects: Ref<KeyboardRect[]>,
   canvasRef: Ref<HTMLCanvasElement | null>,
-  onKeyPress: (midiKey: number) => void,
-  NOTE_DURATION_MULTIPLIER: number = 1.67
+  onKeyPress: (midiKey: number) => void
 ) {
+  // Mouse and computer keys have no velocity sensor. Use a normal mezzo-forte strike.
+  const manualVelocity = 86;
   const isMouseDown = ref(false);
   const mousePressedKey = ref<number | null>(null);
   // Audio can outlive a physical press, or share its pitch with the MIDI track.
@@ -21,7 +22,9 @@ export function useKeyboardInteraction(
     if (mousePressedKey.value !== null) keys.add(mousePressedKey.value);
     return keys;
   }
-  const manualReleaseTimeouts: Map<number, ReturnType<typeof setTimeout>> = new Map();
+  function strike(midiKey: number) {
+    engine.playSound(midiKey, manualVelocity);
+  }
 
   const onMouseDown = (e: MouseEvent | TouchEvent) => {
     if (!canvasRef.value) return;
@@ -54,7 +57,7 @@ export function useKeyboardInteraction(
     const currentKeys = engine.getCurrentKeys();
 
     if (currentKeys.length > 0 && currentKeys.includes(midiKey)) {
-      engine.playSound(midiKey, 127);
+      strike(midiKey);
       mousePressedKey.value = midiKey;
       onKeyPress(midiKey);
       return;
@@ -62,7 +65,7 @@ export function useKeyboardInteraction(
 
     engine.addCurrentKey(midiKey);
     mousePressedKey.value = midiKey;
-    engine.playSound(midiKey, 127);
+    strike(midiKey);
     onKeyPress(midiKey);
   };
 
@@ -97,26 +100,11 @@ export function useKeyboardInteraction(
       // Remove visual immediately for the previous key
       engine.removeCurrentKeyVisual(mousePressedKey.value);
 
-      // Schedule delayed audio release for the previous key with sustain
-      const releaseDelay = 200;
-      const keyToRelease = mousePressedKey.value;
-
-      // Clear any existing timeout for this key
-      if (manualReleaseTimeouts.has(keyToRelease)) {
-        clearTimeout(manualReleaseTimeouts.get(keyToRelease)!);
-      }
-
-      const timeout = setTimeout(() => {
-        toneAudio.releaseNote(keyToRelease);
-        manualReleaseTimeouts.delete(keyToRelease);
-      }, releaseDelay);
-
-      manualReleaseTimeouts.set(keyToRelease, timeout);
-
+      toneAudio.releaseNote(mousePressedKey.value);
       // Start new key immediately
       mousePressedKey.value = midiKey;
       engine.addCurrentKey(midiKey);
-      engine.getCurrentKeys().forEach((mk) => engine.playSound(mk, 127));
+      strike(midiKey);
       onKeyPress(midiKey);
     }
   };
@@ -126,21 +114,7 @@ export function useKeyboardInteraction(
       // Remove visual immediately for instant feedback
       engine.removeCurrentKeyVisual(mousePressedKey.value);
 
-      // Apply sustain delay for audio only
-      const releaseDelay = 300 * NOTE_DURATION_MULTIPLIER;
-
-      // Clear any existing timeout for this key
-      if (manualReleaseTimeouts.has(mousePressedKey.value)) {
-        clearTimeout(manualReleaseTimeouts.get(mousePressedKey.value)!);
-      }
-
-      const keyToRelease = mousePressedKey.value;
-      const timeout = setTimeout(() => {
-        toneAudio.releaseNote(keyToRelease);
-        manualReleaseTimeouts.delete(keyToRelease);
-      }, releaseDelay);
-
-      manualReleaseTimeouts.set(mousePressedKey.value, timeout);
+      toneAudio.releaseNote(mousePressedKey.value);
       mousePressedKey.value = null;
     }
     isMouseDown.value = false;
@@ -152,6 +126,14 @@ export function useKeyboardInteraction(
     onArrowLeft: () => void,
     onArrowRight: () => void
   ) => {
+    if (e.code === 'Backquote') {
+      e.preventDefault();
+      if (!e.repeat) {
+        void toneAudio.startAudioContext();
+        toneAudio.setManualPedal(true);
+      }
+      return;
+    }
     if (e.code === 'Space') {
       e.preventDefault();
       onSpacePress();
@@ -180,12 +162,16 @@ export function useKeyboardInteraction(
     held.set(e.code || e.key, midiKey);
     if (!engine.getCurrentKeys().includes(midiKey)) {
       engine.addCurrentKey(midiKey);
-      engine.playSound(midiKey, 127);
+      strike(midiKey);
       onKeyPress(midiKey);
     }
   };
 
   const onKeyUp = (e: KeyboardEvent) => {
+    if (e.code === 'Backquote') {
+      toneAudio.setManualPedal(false);
+      return;
+    }
     if (e.code === 'Space') return;
 
     const midiKeyReleased = held.get(e.code || e.key);
@@ -195,29 +181,22 @@ export function useKeyboardInteraction(
     // Remove visual immediately for instant feedback
     engine.removeCurrentKeyVisual(midiKeyReleased);
 
-    // Apply sustain delay for audio only
-    const releaseDelay = 300 * NOTE_DURATION_MULTIPLIER;
-
-    // Clear any existing timeout for this key
-    if (manualReleaseTimeouts.has(midiKeyReleased)) {
-      clearTimeout(manualReleaseTimeouts.get(midiKeyReleased)!);
-    }
-
-    const timeout = setTimeout(() => {
-      toneAudio.releaseNote(midiKeyReleased);
-      manualReleaseTimeouts.delete(midiKeyReleased);
-    }, releaseDelay);
-
-    manualReleaseTimeouts.set(midiKeyReleased, timeout);
+    toneAudio.releaseNote(midiKeyReleased);
   };
 
   const cleanup = () => {
-    manualReleaseTimeouts.forEach((timeout) => clearTimeout(timeout));
-    manualReleaseTimeouts.clear();
+    mousePressedKey.value = null;
+    isMouseDown.value = false;
     held.clear();
   };
 
+  const blur = () => {
+    toneAudio.setManualPedal(false);
+    for (const key of manualKeys()) engine.removeCurrentKey(key);
+    cleanup();
+  };
   return {
+    blur,
     manualKeys,
     isMouseDown,
     mousePressedKey,

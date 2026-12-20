@@ -105,8 +105,17 @@ export class MidiConverter {
             noteNumber,
             velocity
           };
-        } else if (eventType === 0x0a || eventType === 0x0b || eventType === 0x0e) {
-          // Aftertouch, Control Change, Pitch Bend (2 bytes)
+        } else if (eventType === 0x0b) {
+          const controller = view.getUint8(offset++);
+          const value = view.getUint8(offset++);
+          event = {
+            deltaTime,
+            type: controller === 64 ? 'pedal' : 'other',
+            channel,
+            velocity: value
+          };
+        } else if (eventType === 0x0a || eventType === 0x0e) {
+          // Aftertouch, Pitch Bend (2 bytes)
           offset += 2;
           event = { deltaTime, type: 'other' };
         } else if (eventType === 0x0c || eventType === 0x0d) {
@@ -148,30 +157,10 @@ export class MidiConverter {
     const noteOnEvents = new Map<string, { time: number; key: number; velocity: number }>();
     const midiNotes: MidiNote[] = [];
 
-    // Extract tempo from tempo meta events (default to 120 BPM if not found)
-    let microsecondsPerBeat = 500000; // Default: 500,000 microseconds per quarter note = 120 BPM
-
-    // First pass: find tempo in the first track (usually track 0)
-    if (tracks.length > 0) {
-      for (const event of tracks[0].events) {
-        if (
-          event.type === 'meta' &&
-          event.metaType === 0x51 &&
-          event.metaData &&
-          event.metaData.length === 3
-        ) {
-          // Tempo meta event (0x51): 3 bytes representing microseconds per quarter note
-          microsecondsPerBeat =
-            (event.metaData[0] << 16) | (event.metaData[1] << 8) | event.metaData[2];
-          break; // Use the first tempo we find
-        }
-      }
-    }
-
-    // Calculate time in milliseconds per tick using the tempo
-    // microseconds per beat / ticks per beat = microseconds per tick
-    // microseconds per tick / 1000 = milliseconds per tick
-    const msPerTick = microsecondsPerBeat / ticksPerBeat / 1000;
+    const pedals: NonNullable<MidiNote['Pedals']> = [];
+    let tempo = 500000,
+      tick = 0,
+      elapsed = 0;
 
     // Combine all tracks
     const allEvents: Array<{ event: MidiEvent; track: number }> = [];
@@ -188,7 +177,17 @@ export class MidiConverter {
 
     // Process events
     allEvents.forEach(({ event }) => {
-      const timeMs = Math.round(event.deltaTime * msPerTick);
+      elapsed += ((event.deltaTime - tick) * tempo) / (ticksPerBeat * 1000);
+      tick = event.deltaTime;
+      const timeMs = Math.round(elapsed);
+      if (event.metaType === 0x51 && event.metaData?.length === 3) {
+        const [a, b, c] = event.metaData;
+        tempo = (a << 16) | (b << 8) | c;
+      }
+      if (event.type === 'pedal') {
+        const value = event.velocity!;
+        if (pedals[pedals.length - 1]?.value !== value) pedals.push({ time: timeMs, value });
+      }
 
       if (
         event.type === 'noteOn' &&
@@ -221,7 +220,9 @@ export class MidiConverter {
     });
 
     // Sort by time
-    return midiNotes.sort((a, b) => a.TimeMs - b.TimeMs);
+    midiNotes.sort((a, b) => a.TimeMs - b.TimeMs);
+    if (midiNotes.length && pedals.length) midiNotes[0].Pedals = pedals;
+    return midiNotes;
   }
 
   private static readString(view: DataView, offset: number, length: number): string {

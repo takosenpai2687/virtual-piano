@@ -20,6 +20,7 @@ const MIME_TYPES = {
   '.css': 'text/css; charset=utf-8',
   '.glb': 'model/gltf-binary',
   '.mid': 'audio/midi',
+  '.mp3': 'audio/mpeg',
   '.midi': 'audio/midi',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',

@@ -15,89 +15,69 @@ const stretch = [0.164, 0.066, 0.014, -0.074, -0.3];
 const down = [0.06, 0.428, 0.29, 0.25, 0.45];
 const up = [-0.086, 0.08, 0.05, 0.02, 0.12];
 
-function createSkinTextures() {
-  if (typeof document === 'undefined') return null;
-  const size = 512;
-  // Pack bump height and roughness in the channels sampled by Three.js.
-  const texels = new Uint8Array(size * size * 4);
-  // Deterministic tileable multi-frequency skin pore & fine transverse crease micro-grain.
-  const hash = (x: number, y: number) => {
-    const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
-    return s - Math.floor(s);
-  };
-  const vnoise = (u: number, v: number, periodX: number, periodY = periodX) => {
-    const fx = u * periodX;
-    const fy = v * periodY;
-    const ix = Math.floor(fx);
-    const iy = Math.floor(fy);
-    const tx = fx - ix;
-    const ty = fy - iy;
-    const sx = tx * tx * (3 - 2 * tx);
-    const sy = ty * ty * (3 - 2 * ty);
-    const x0 = ((ix % periodX) + periodX) % periodX;
-    const x1 = (x0 + 1) % periodX;
-    const y0 = ((iy % periodY) + periodY) % periodY;
-    const y1 = (y0 + 1) % periodY;
-    const n00 = hash(x0, y0);
-    const n10 = hash(x1, y0);
-    const n01 = hash(x0, y1);
-    const n11 = hash(x1, y1);
-    return (n00 * (1 - sx) + n10 * sx) * (1 - sy) + (n01 * (1 - sx) + n11 * sx) * sy;
-  };
+export type HandStyle = 'male' | 'female';
 
-  for (let y = 0; y < size; y++) {
-    const v = y / size;
-    for (let x = 0; x < size; x++) {
-      const u = x / size;
-      const coarse = vnoise(u, v, 20, 20);
-      const mid = vnoise(u, v, 64, 64);
-      const fine = vnoise(u, v, 144, 144);
-      // Subtle anisotropic micro-creases across knuckles & skin tension lines
-      const crease = vnoise(u, v, 24, 96);
-      const grain = coarse * 0.25 + mid * 0.3 + fine * 0.25 + crease * 0.2;
-      const bVal = Math.round(Math.max(0, Math.min(255, grain * 255)));
-      // Matte-satin skin roughness (0.44..0.64) so skin never looks plastic/waxy
-      const rVal = Math.round(Math.max(0, Math.min(255, (0.44 + grain * 0.2) * 255)));
-      const idx = ((size - 1 - y) * size + x) * 4;
-      texels[idx] = bVal;
-      texels[idx + 1] = rVal;
-      texels[idx + 2] = Math.round(255 * fine);
-      texels[idx + 3] = 255;
-    }
+export async function loadSkin(style: HandStyle) {
+  const loader = new T.TextureLoader();
+  const textures = await Promise.allSettled(
+    ['color', 'normal', 'orm', 'tissue'].map(async (name) => {
+      const tex = await loader.loadAsync('/hands/' + style + '-' + name + '.png');
+      tex.flipY = false;
+      if (name === 'color') tex.colorSpace = T.SRGBColorSpace;
+      return tex;
+    })
+  );
+  const dispose = () =>
+    textures.forEach((t) => {
+      if (t.status === 'fulfilled') t.value.dispose();
+    });
+  const [color, normal, orm, tissue] = textures;
+  if (
+    color.status !== 'fulfilled' ||
+    normal.status !== 'fulfilled' ||
+    orm.status !== 'fulfilled' ||
+    tissue.status !== 'fulfilled'
+  ) {
+    dispose();
+    throw new Error('Incomplete skin textures: ' + style);
   }
-  const packed = new T.DataTexture(texels, size, size);
-  packed.wrapS = packed.wrapT = T.RepeatWrapping;
-  packed.repeat.set(1.25, 1.25);
-  packed.generateMipmaps = true;
-  packed.minFilter = T.LinearMipmapLinearFilter;
-  packed.magFilter = T.LinearFilter;
-  packed.needsUpdate = true;
-  return packed;
+  return {
+    map: color.value,
+    normalMap: normal.value,
+    orm: orm.value,
+    tissue: tissue.value,
+    dispose
+  };
 }
 
 export function createRig(
   scene: T.Scene,
   asset: T.Group,
-  shade?: (material: T.MeshPhysicalMaterial) => void
+  shade?: (material: T.MeshPhysicalMaterial) => void,
+  relief?: Uint8Array
 ) {
   const baseMesh = asset.getObjectByName('hand_mesh') as T.SkinnedMesh;
-  const skinTex = createSkinTextures();
-  const detail = skinTex ? skinDetail(baseMesh) : null;
+  const octave = baseMesh.userData.openOctave as number[] | undefined;
+  const roll = baseMesh.userData.octaveRoll as number[] | undefined;
+  const browser = typeof document !== 'undefined';
+  const detail = browser ? skinDetail(baseMesh, relief) : null;
+  const tissueMap = { value: null as T.Texture | null };
   const mat = new T.MeshPhysicalMaterial({
     color: 0xdbab95,
-    roughness: skinTex ? 1.0 : 0.58,
+    roughness: 0.56,
     metalness: 0,
     vertexColors: true,
     diffuseRoughness: 0.48,
     ior: 1.4,
     specularIntensity: 0.8,
-    clearcoat: 0.18,
-    clearcoatRoughness: 0.34,
-    ...(skinTex ? { bumpMap: skinTex, bumpScale: 0.14, roughnessMap: skinTex } : {})
+    clearcoat: 0.29,
+    clearcoatRoughness: 0.29,
+    aoMapIntensity: 0.78
   });
   // Restrict the clear film to keratin, leaving the skin with one diffuse
   // and one broad dielectric lobe.
   mat.onBeforeCompile = (shader) => {
+    shader.uniforms.tissueMap = tissueMap;
     shader.uniforms.skinDetailMap = { value: detail };
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -105,9 +85,8 @@ export function createRig(
         `#include <common>
         attribute float aNail;
         attribute float aWarmth;
-        attribute float aTransmission;
         varying vec4 vDetail;
-        varying vec3 vTension;
+        varying vec2 vTension;
         varying float vNail;`
       )
       .replace(
@@ -118,7 +97,7 @@ export function createRig(
         vDetail.z = smoothstep(0.10, 0.80, -normal.z) * (1.0 - aNail);
         vDetail.w = float(determinant(mat3(modelMatrix)) > 0.0);
         // As the fingers curl the dorsal skin stretches over the joint.
-        vTension = vec3(aWarmth, 1.0,aTransmission);
+        vTension = vec2(aWarmth, 1.0);
         #ifdef USE_SKINNING
           vTension.y -= 0.46 * smoothstep(0.12, 0.88, 1.0 - skinMatrix[1].y);
         #endif`
@@ -129,57 +108,72 @@ export function createRig(
         `#include <common>
         varying float vNail;
         varying vec4 vDetail;
-        varying vec3 vTension;
-        uniform sampler2D skinDetailMap;`
+        varying vec2 vTension;
+        uniform sampler2D skinDetailMap;
+        uniform sampler2D tissueMap;`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        roughnessFactor = mix(roughnessFactor, 0.35, vNail);
-        #ifdef USE_BUMPMAP
+        float plate = vNail;
+        float thin = 0.0;
+        #ifdef USE_NORMALMAP
+          vec3 tissue = texture2D(tissueMap,vNormalMapUv).rgb;
+          thin = tissue.r;
+          plate = mix(plate,tissue.g,.72);
+          diffuseColor.rgb += vec3(.038,.026,.024)*tissue.b;
+        #endif
+        roughnessFactor = mix(roughnessFactor, 0.285, plate);
+        #ifdef USE_NORMALMAP
           vec3 detail = texture2D(skinDetailMap, vDetail.xy).rgb * vDetail.z;
-          float vein = mix(detail.r, detail.g, vDetail.w);
+          float vein = mix(detail.g, detail.r, vDetail.w);
           float fold = detail.b * vTension.y;
-          diffuseColor.rgb *= 1.0 - vec3(0.19,0.043,0.018)*vein;
-          diffuseColor.rgb *= 1.0 - vec3(0.16,0.24,0.23)*fold;
+          diffuseColor.rgb *= 1.0 - vec3(.104,.029,.012)*vein;
+          diffuseColor.rgb *= 1.0 - vec3(.066,.103,.087)*fold;
           diffuseColor.rgb *= 1.0 - vec3(0.015,0.108,0.085)*vTension.x*vDetail.z;
           roughnessFactor += 0.065*fold + 0.045*vTension.x*vDetail.z;
-          vec2 microUv = vBumpMapUv*vec2(2.9,3.8);
-          float pore = texture2D(bumpMap,microUv).b-0.5;
-          float ridge = texture2D(bumpMap,vBumpMapUv*vec2(4.0,0.65)).r-0.5;
+          vec2 microUv = vNormalMapUv*vec2(2.9,3.8);
+          float pore = texture2D(normalMap,microUv).g-0.5;
+          float ridge = texture2D(normalMap,vNormalMapUv*vec2(4.0,0.65)).r-0.5;
           roughnessFactor += mix(0.055*pore,0.085*ridge,vNail);
           // Absorption softens the cool vein tint below thicker tissue.
-          diffuseColor.rgb *= 1.0 - vec3(.05,.008,.0)*vein*vTension.z;
+          diffuseColor.rgb *= 1.0 - vec3(.05,.008,.0)*vein*(1.0-thin);
           // Pigment variations follow the skin UVs through every pose.
-          float grain = texture2D(bumpMap, vBumpMapUv).r - 0.5;
+          float grain = texture2D(normalMap, vNormalMapUv).r - 0.5;
           diffuseColor.rgb *= 1.0 + grain * vec3(0.10, 0.22, 0.18) * (1.0 - vNail);
         #endif`
       )
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
-        #ifdef USE_BUMPMAP
-          float relief = 0.105 * vein - (0.09+0.08*vTension.y)*fold
+        #ifdef USE_NORMALMAP
+          float relief = 0.028 * vein - (0.04+0.045*vTension.y)*fold
             + mix(0.046*pore,0.035*ridge,vNail);
-          normal = perturbNormalArb(-vViewPosition, normal, vec2(dFdx(relief), dFdy(relief)), faceDirection);
+          normal = normalize(normal - tbn * vec3(dFdx(relief), dFdy(relief), 0.0));
         #endif`
       )
       .replace(
         '#include <lights_physical_fragment>',
         `#include <lights_physical_fragment>
-        material.clearcoat *= vNail;`
+        material.clearcoat *= plate;`
       )
       .replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
-        // Tint diffuse return near the key-light terminator. Tie the wrap
-        // to irradiance so occluded skin cannot glow in the dark.
+        // Estimate through-light from the baked tissue path and each
+        // directional light. Use geometric normals to keep pores out of transmission.
         #if NUM_DIR_LIGHTS > 0
-        vec3 keyDir = directionalLights[0].direction;
-        float wrap = (1.0 - vNail) * (1.0 - smoothstep(-0.3, 0.55, dot(normal, keyDir)));
-        reflectedLight.indirectDiffuse *= vec3(1.0) + vec3(0.18, 0.025, -0.025) * wrap;
-        float backlight = max(0.0,-dot(normal,keyDir));
-        reflectedLight.indirectDiffuse *= 1.0 + vec3(.34,.055,.018)*vTension.z*backlight*wrap;
+        float distanceInSkin = -log(max(thin,.015));
+        vec3 attenuation = exp(-distanceInSkin*vec3(.69,1.71,2.52));
+        vec3 through = vec3(0.);
+        for(int i=0;i<NUM_DIR_LIGHTS;i++){
+          vec3 l=directionalLights[i].direction;
+          float back=dot(-nonPerturbedNormal,l);
+          float wrap=smoothstep(-.27,.84,back);
+          float forward=pow(max(0.,dot(-l,geometryViewDir)),3.);
+          through+=directionalLights[i].color * wrap * (.115+.14*forward);
+        }
+        reflectedLight.indirectDiffuse+=diffuseColor.rgb * (1.-plate) * attenuation * through;
         #endif`
       );
   };
@@ -321,13 +315,29 @@ export function createRig(
   geometry.setAttribute('color', new T.BufferAttribute(colors, 3));
   // Only the renderer needs the dense surface. The worker and the contact
   // probes retain the calibrated mesh and original vertex sampling order.
-  const display = skinTex ? subdivideHand(geometry) : geometry;
+  const display = browser
+    ? subdivideHand(geometry, relief, baseMesh.morphTargetDictionary)
+    : geometry;
   if (display !== geometry) prepareNormals(display);
   const hands = [-1, 1].map((dir) => {
     const root = clone(asset);
     const mesh = root.getObjectByName('hand_mesh') as T.SkinnedMesh;
     const probe = contactProbe(mesh, names);
     mesh.geometry = display;
+    if (
+      display !== geometry &&
+      relief &&
+      mesh.morphTargetInfluences &&
+      mesh.morphTargetDictionary
+    ) {
+      const values = mesh.morphTargetInfluences;
+      mesh.morphTargetDictionary = {
+        ...mesh.morphTargetDictionary,
+        vein_left: values.length,
+        vein_right: values.length + 1
+      };
+      values.push(dir < 0 ? 1 : 0, dir > 0 ? 1 : 0);
+    }
     mesh.material = mat;
     mesh.layers.enable(1); // Hand-only reflection pass.
     mesh.castShadow = true;
@@ -363,6 +373,26 @@ export function createRig(
   });
 
   return {
+    setStyle(style: HandStyle, skin?: Awaited<ReturnType<typeof loadSkin>>) {
+      for (const { mesh, dir } of hands) {
+        const target = mesh.morphTargetDictionary?.female;
+        const veins = mesh.morphTargetDictionary;
+        if (veins && veins.vein_left !== undefined) {
+          const side = dir < 0 ? veins.vein_left : veins.vein_right;
+          mesh.morphTargetInfluences![side] = style === 'female' ? 0.64 : 1;
+        }
+        if (target !== undefined) mesh.morphTargetInfluences![target] = Number(style === 'female');
+      }
+      if (!skin) return;
+      mat.color.set(0xffffff);
+      tissueMap.value = skin.tissue;
+      mat.map = skin.map;
+      mat.normalMap = skin.normalMap;
+      // glTF ORM channels: R occlusion, G roughness, B metalness (zero for skin).
+      mat.aoMap = mat.roughnessMap = mat.metalnessMap = skin.orm;
+      mat.roughness = mat.metalness = 1;
+      mat.needsUpdate = true;
+    },
     visible(show: boolean) {
       hands.forEach(({ root }) => (root.visible = show));
     },
@@ -392,6 +422,11 @@ export function createRig(
         // Pivot close to the knuckles, so the wrist leads a jump without
         // sweeping the whole hand across the keys when rotating.
         const extension = pose.wide / 4;
+        // Some measured octaves use wide=0. Use their physical span and
+        // continuous voicing weights so fingers don't snap at note changes.
+        const opening = mix(T.MathUtils.smoothstep(pose.wide, 0, 2.3), (v) =>
+          T.MathUtils.smoothstep(v.offsets[v.offsets.length - 1], 3, 7)
+        );
         const angle = mix(
           -0.05 * pose.drift + 0.025 * dir * pose.lift - dir * 0.36 * extension,
           (v) => v.angle * dir
@@ -428,18 +463,27 @@ export function createRig(
                 ? 0.58 - 0.53 * extension + 0.23 * arch
                 : 0.55 + curl * 0.32 + 0.32 * arch;
           const dip = f === 0 ? 0.04 : 0.2 + arch * (0.19 + 0.12 * (1 - pose.fingers[f]));
-          base.rotateZ(mix(splay, (v) => v.joints[f][0]));
-          const baseAngle = mix(curl, (v) => v.joints[f][1]);
+          // Interpolate free digits toward the Blender spread pose. Restore
+          // the full measured joint chain before each pad reaches its key.
+          const idle = 1 - T.MathUtils.smoothstep(pose.fingers[f], 0.04, 0.81);
+          const relax = octave && f > 0 && f < 4 ? idle * (0.33 + 0.67 * opening) : 0;
+          const joint = (base: number, j: number) => {
+            const measured = mix(base, (v) => v.joints[f][j]);
+            return relax ? T.MathUtils.lerp(measured, octave![4 * f + j], relax) : measured;
+          };
+          base.rotateZ(joint(splay, 0));
+          const baseAngle = joint(curl, 1);
           const midAngle =
-            mix(bend, (v) => v.joints[f][2]) +
-            pose.flex[f] -
-            black[f] * [0, 0.36, 0.12, 0.1, 0.16][f] * arch;
+            joint(bend, 2) + pose.flex[f] - black[f] * [0, 0.36, 0.12, 0.1, 0.16][f] * arch;
           base.rotateX(baseAngle);
+          if (roll)
+            base.rotateY(roll[f] * (f === 4 ? mix(0, (v) => (v.blackThumb ? 1 : 0)) : relax));
           mid.quaternion.copy(p);
           mid.rotateX(midAngle);
-          anatomy?.digit(f, baseAngle, midAngle, pose);
+          const distalAngle = joint(dip, 3);
+          anatomy?.digit(f, baseAngle, midAngle, distalAngle, pose);
           tip.quaternion.copy(restTip);
-          tip.rotateX(mix(dip, (v) => v.joints[f][3]));
+          tip.rotateX(distalAngle);
         });
         const onBlack = black.some((w) => w > 0);
         // The last pass uses full triangle footprints to lift only the
@@ -462,8 +506,12 @@ export function createRig(
             const diff = margins[f] - (refine ? 0.012 : target);
             if ((refine && diff >= 0) || !Number.isFinite(diff)) return;
             const adjust = T.MathUtils.clamp(diff / (f === 0 ? 3.7 : 2.7), -0.21, 0.16);
-            base.rotateX(adjust * (1 - contact));
-            if (f !== 0) mid.rotateX(adjust * 0.12 * (1 - contact));
+            // An extended idle finger can now reach a raised neighbour. Lift it
+            // locally instead of lifting all planted pads with the entire wrist.
+            const free = 1 - T.MathUtils.smoothstep(pose.fingers[f], 0.04, 0.81);
+            const correction = adjust * (1 - contact + (adjust < 0 ? contact * free : 0));
+            base.rotateX(correction);
+            if (f !== 0) mid.rotateX(correction * 0.12);
           });
         }
       });
@@ -491,7 +539,6 @@ export function createRig(
       geometry.dispose();
       mat.dispose();
       detail?.dispose();
-      skinTex?.dispose();
     }
   };
 }

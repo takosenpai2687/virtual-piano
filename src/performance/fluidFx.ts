@@ -1,5 +1,5 @@
 import * as T from 'three';
-import type { Bubble } from '../types/piano';
+import { noteEmission, type Bubble } from '../types/piano';
 
 // High-craft GPU Visual FX Engine combining:
 // 1. Pavel Dobryakov's WebGL-Fluid-Simulation pipeline (high-res 1024x512 dye,
@@ -360,17 +360,17 @@ const DISPLAY_FRAG = /* glsl */ `
 
       float y1 = 0.0045 + abs(electricNoise(xCoord, uTime * 1.15)) * 0.017 * ampBoost;
       float d1 = abs(vUv.y - y1);
-      float core1 = 0.0011 / (d1 + 0.00095);
+      float core1 = 0.0014 / (d1 + 0.0011);
       float glow1 = exp(-d1 * 125.0);
 
       float y2 = 0.0075 + abs(electricNoise(xCoord * 1.65 + 9.4, -uTime * 1.55)) * 0.028 * ampBoost;
       float d2 = abs(vUv.y - y2);
-      float core2 = 0.00072 / (d2 + 0.00085);
+      float core2 = 0.00091 / (d2 + 0.00098);
       float glow2 = exp(-d2 * 145.0);
 
       float y3 = 0.0025 + abs(electricNoise(xCoord * 2.9 + 23.1, uTime * 2.4)) * 0.014 * (0.7 + waveEnergy * 1.8);
       float d3 = abs(vUv.y - y3);
-      float core3 = 0.00055 / (d3 + 0.0008);
+      float core3 = 0.00068 / (d3 + 0.0009);
 
       float seamCore = exp(-vUv.y * 340.0) * (0.45 + 0.55 * waveEnergy);
       float seamHalo = exp(-vUv.y * 55.0) * (0.14 + 0.36 * waveEnergy);
@@ -472,10 +472,10 @@ const PARTICLE_FRAG = /* glsl */ `
 const NOTE_VERT = /* glsl */ `
   attribute vec4 aRect;
   attribute vec3 aColor;
-  attribute vec3 aMeta;
+  attribute vec4 aMeta;
   varying vec2 vLocalUv;
   varying vec3 vColor;
-  varying vec3 vMeta;
+  varying vec4 vMeta;
   varying vec2 vPadPx;
 
   uniform vec2 uViewport;
@@ -495,7 +495,7 @@ const NOTE_FRAG = /* glsl */ `
   precision highp float;
   varying vec2 vLocalUv;
   varying vec3 vColor;
-  varying vec3 vMeta;
+  varying vec4 vMeta;
   varying vec2 vPadPx;
   uniform float uTime;
   uniform vec2 uViewport;
@@ -542,7 +542,7 @@ const NOTE_FRAG = /* glsl */ `
     float radius = min(min(halfBar.x, halfBar.y), 8.0);
     float dist = sdRoundedBox(pPx, halfBar, radius);
 
-    float outerGlow = exp(-max(0.0, dist) * 0.17) * 0.28;
+    float outerGlow = exp(-max(0.0, dist) * 0.17) * (0.28 + 0.44 * vMeta.w);
     float inside = 1.0 - smoothstep(-0.7, 0.7, dist);
 
     float vy = 1.0 - screen.y / uViewport.y;
@@ -562,8 +562,9 @@ const NOTE_FRAG = /* glsl */ `
     float glitter = clamp(g1 + g2 * 0.85, 0.0, 1.6);
 
     vec3 glitterCol = mix(vec3(0.94, 0.98, 1.0), vec3(1.0), 0.7) * glitter * 0.95;
-    vec3 body = clamp(baseCol + vec3(edgeHighlight + leftSheen) + glitterCol, 0.0, 1.0);
-    vec3 glow = vColor * outerGlow;
+    vec3 emission = (0.14 * vColor + vec3(0.16)) * vMeta.w;
+    vec3 body = clamp(baseCol + emission + vec3(edgeHighlight + leftSheen) + glitterCol, 0.0, 1.0);
+    vec3 glow = vColor * outerGlow + emission;
 
     vec3 finalCol = mix(glow, body, inside);
     float alpha = clamp(max(inside * 0.96, outerGlow), 0.0, 1.0);
@@ -890,7 +891,7 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
   // GPU Instanced Three.js falling note bars
   const nRect = new Float32Array(MAX_NOTES * 4);
   const nColor = new Float32Array(MAX_NOTES * 3);
-  const nMeta = new Float32Array(MAX_NOTES * 3);
+  const nMeta = new Float32Array(MAX_NOTES * 4);
   const noteBaseGeom = new T.PlaneGeometry(1, 1);
   const noteGeom = new T.InstancedBufferGeometry();
   noteGeom.index = noteBaseGeom.index;
@@ -898,7 +899,7 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
   noteGeom.attributes.uv = noteBaseGeom.attributes.uv;
   const nRectAttr = new T.InstancedBufferAttribute(nRect, 4);
   const nColorAttr = new T.InstancedBufferAttribute(nColor, 3);
-  const nMetaAttr = new T.InstancedBufferAttribute(nMeta, 3);
+  const nMetaAttr = new T.InstancedBufferAttribute(nMeta, 4);
   noteGeom.setAttribute('aRect', nRectAttr);
   noteGeom.setAttribute('aColor', nColorAttr);
   noteGeom.setAttribute('aMeta', nMetaAttr);
@@ -1239,9 +1240,10 @@ export function createFluidFx(canvas: HTMLCanvasElement) {
         nColor[c3 + 1] = cg;
         nColor[c3 + 2] = cb;
 
-        nMeta[c3] = wPx;
-        nMeta[c3 + 1] = hPx;
-        nMeta[c3 + 2] = trail;
+        nMeta[r4] = wPx;
+        nMeta[r4 + 1] = hPx;
+        nMeta[r4 + 2] = trail;
+        nMeta[r4 + 3] = noteEmission(b, pianoY);
         out++;
       }
       noteGeom.instanceCount = out;
