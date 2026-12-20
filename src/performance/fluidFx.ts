@@ -465,6 +465,8 @@ const DISPLAY_FRAG = /* glsl */ `
     vec3 sky = mix(vec3(.008,.004,.016),vec3(.087,.025,.11),
       exp(-3.0*length((vUv-vec2(.5,.04))*vec2(uAspect,1.))));
     sky += nebula(vUv*vec2(uAspect,1.));
+    // Fade in above the smoke using screen height, before flow distorts the stars.
+    float starVisibility = smoothstep(.15, .25, vUv.y);
     vec2 pivot = vec2(.5*uAspect,-2.6);
     const vec3 rates = vec3(.0016,-.0038,.007);
     for(int i=0;i<3;i++){
@@ -477,7 +479,7 @@ const DISPLAY_FRAG = /* glsl */ `
       float seed=hash11(dot(cell,vec2(131.,37.))+layer*13.);
       vec2 delta=fract(q)-.2-.6*vec2(hash11(seed*93.),hash11(seed*58.));
       float r=dot(delta,delta);
-      float pulse=.8+.2*sin(seed*79.+uStarTime*.75);
+      float pulse=starVisibility*(.8+.2*sin(seed*79.+uStarTime*.75));
       vec3 tint = mix(vec3(.46,.55,1.),vec3(1.,.57,.98),hash11(seed*231.));
       float core = exp(-r*(1000.+layer*1200.));
       sky += tint*pulse*step(.78,seed)*(core+.13*exp(-r*100.));
