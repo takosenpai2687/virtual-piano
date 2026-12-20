@@ -8,9 +8,9 @@ Play an **88-key piano** in your browser, or open a MIDI file and watch two 3D h
 
 <h3 align="center"><a href="https://tako-piano.netlify.app/">Play online</a></h3>
 
-![A cascading diagonal run of colored notes above both 3D hands and purple swirls of light above the keys in This Game.](screenshots/this-game-run.jpg)
+![A diagonal run of notes falls between blue and violet nebulae as both hands play This Game.](screenshots/this-game-run.jpg)
 
-_This Game · Animenz · 0:47.950 — Both hands voice chords beneath a cascading diagonal run of notes with glittering trails and fluid swirls above the keys._
+_This Game · Animenz · 0:47.950 — Both hands play chords as wisps of violet smoke rise from the keys._
 
 ## What you can see and hear
 
@@ -100,7 +100,7 @@ Code is licensed under [Apache 2.0](LICENSE). See [docs/hand-asset.md](docs/hand
 
 <h3 align="center"><a href="https://tako-piano.netlify.app/">Play online</a></h3>
 
-![双手分跨高低音区，右手上方的音符沿斜线落入粉色涡流。](screenshots/gurenge-descending-run.jpg)
+![双手分跨高低音区，右手上方的音符沿斜线落下，粉紫色烟雾从琴键上方升起。](screenshots/gurenge-descending-run.jpg)
 
 _《紅蓮華》· 3:24.659　右手同时按下 D5、F♯5 和 D6，随后从 D7 快速下行三个八度至 D4。_
 

@@ -185,22 +185,15 @@
         viewBox="0 0 24 24"
         fill="none"
         stroke="currentColor"
-        stroke-width="2"
+        stroke-width="1.4"
         stroke-linecap="round"
         stroke-linejoin="round"
       >
-        <path d="M21 12a9 9 0 1 1-2.636-6.364L21 8.25V2.25h-6l2.879 2.879"></path>
-        <text
-          x="12"
-          y="16"
-          text-anchor="middle"
-          fill="currentColor"
-          font-size="10"
-          font-weight="bold"
-          stroke="none"
-        >
-          1
-        </text>
+        <path
+          d="M15.5 5H18a4.5 4.5 0 0 1 4.5 4.5v6A4.5 4.5 0 0 1 18 20H6a4.5 4.5 0 0 1-4.5-4.5v-6A4.5 4.5 0 0 1 6 5h6.5"
+        />
+        <path d="M10.5 3 12.5 5l-2 2" />
+        <path d="m10.2 10.7 2.3-1.8v7.3" stroke-width="1.2" />
       </svg>
     </button>
   </div>
